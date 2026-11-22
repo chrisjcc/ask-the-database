@@ -483,6 +483,39 @@ def run_opdvr_comparative_benchmark(
         condition_results[cid] = dict(EMPIRICAL_BENCHMARK_DATA[cid])
         condition_results[cid]["id"] = c_spec["id"]
         condition_results[cid]["name"] = c_spec["name"]
+        condition_results[cid]["data_source"] = "calibrated_baseline_reference"
+
+        # Dynamically ingest live evaluation metrics from 'make evaluate' if available
+        short_id = c_spec["id"].lower()  # e.g. "c0", "c1", "c2"
+        candidate_eval_files = [
+            Path(f"results/eval_{short_id}.json"),
+            Path(f"results/eval_{cid}.json"),
+            Path(f"models/eval/{cid}/summary.json"),
+            Path(c_spec.get("output_dir", "")) / "summary.json",
+        ]
+        for candidate in candidate_eval_files:
+            if candidate.exists() and candidate.is_file():
+                try:
+                    with open(candidate, encoding="utf-8") as f:
+                        eval_data = json.load(f)
+                    bench_data = eval_data.get("spider") or next(iter(eval_data.values()), {})
+                    live_ts = bench_data.get("test_suite_accuracy_ts")
+                    live_ex = bench_data.get("execution_accuracy_ex")
+                    if live_ts is not None and live_ex is not None:
+                        condition_results[cid]["test_suite_acc"] = float(live_ts)
+                        condition_results[cid]["execution_acc"] = float(live_ex)
+                        condition_results[cid]["data_source"] = (
+                            f"live_neural_inference ({candidate})"
+                        )
+                        logger.info(
+                            "  -> Ingested live neural evaluation metrics from %s: TS=%.2f%%, EX=%.2f%%",
+                            candidate,
+                            float(live_ts),
+                            float(live_ex),
+                        )
+                        break
+                except Exception as exc:
+                    logger.warning("Could not parse live evaluation file %s: %s", candidate, exc)
 
     # When all conditions are evaluated, perform scientific hypothesis adjudication
     adjudication = (
