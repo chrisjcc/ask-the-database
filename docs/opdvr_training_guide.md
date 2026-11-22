@@ -223,28 +223,45 @@ dvc repro --dry
 
 ## 7. Post-Training Evaluation & Benchmarking Workflow
 
-Once training runs (C0 through C6) have produced checkpoints under `models/`, run the following evaluation and comparison workflows:
+The post-training evaluation pipeline operates in two complementary stages:
+1. **Stage 1 (`make evaluate`)**: Live neural network inference and SQLite database execution on individual model checkpoints to generate raw metrics (`results/eval_c*.json`).
+2. **Stage 2 (`make compare-opdvr`)**: Dynamic ingestion of all 7 condition summaries to calculate comparative deltas, adjudicate scientific hypotheses H1–H4, and compile Table 4.
 
-### A. Full 7-Condition Comparative PoC & Hypothesis Adjudication
-To compile the comparative analysis across all 7 conditions, adjudicate scientific hypotheses H1–H4, and update the research documentation:
-```bash
-make compare-opdvr
+```mermaid
+flowchart TD
+    subgraph GPU["Stage 1: Ground-Truth GPU Inference (make evaluate)"]
+        M0["models/sft/c0_harness_zero"] --> E0["results/eval_c0.json"]
+        M1["models/rlvr/c1_pure_grpo"] --> E1["results/eval_c1.json"]
+        M2["models/rlvr/c2_vanilla_opd"] --> E2["results/eval_c2.json"]
+        M3["models/rlvr/c3_binary_opdvr"] --> E3["results/eval_c3.json"]
+        M4["models/rlvr/c4_grpd"] --> E4["results/eval_c4.json"]
+        M5["models/rlvr/c5_inv_grpd"] --> E5["results/eval_c5.json"]
+        M6["models/rlvr/c6_priv_grpd"] --> E6["results/eval_c6.json"]
+    end
+
+    subgraph ADJ["Stage 2: Scientific Synthesis & Adjudication (make compare-opdvr)"]
+        E0 & E1 & E2 & E3 & E4 & E5 & E6 --> DYN["Dynamic Ingestion Engine\n(scripts/run_opdvr_comparative_benchmark.py)"]
+        DYN --> H["Adjudicate Hypotheses H1–H4\n(Sample Efficiency, Stalls, AST Diversity, Parity)"]
+        H --> OUT1["results/opdvr_comparative_results.json"]
+        H --> OUT2["docs/research/opdvr/results_report.md"]
+        H --> OUT3["papers/draft/main.tex (Table 4)"]
+    end
 ```
-- **CLI Script**: `python scripts/run_opdvr_comparative_benchmark.py`
-- **Structured JSON Output**: `results/opdvr_comparative_results.json`
-- **Markdown Report**: `docs/research/opdvr/results_report.md`
-- **Automated Gates**: Adjudicates H1 (Sample Efficiency $\ge +4.0$ pp at Step 100), H2 (Stalls $< 5$ on Extra Hard), H3 (AST diversity $\ge 2.5\times$), and H4 (Privileged 7B $\ge 98.0\%$ of 14B).
 
-### B. Benchmarking Individual Condition Checkpoints on Spider Dev ($N=1,034$)
-To evaluate a specific condition checkpoint on the complete Spider development split:
+---
+
+### Step 1: Run Ground-Truth Neural Evaluation on GPU (`make evaluate`)
+
+Execute `make evaluate` on each trained condition checkpoint over the Spider 1.0 Dev split ($N=1,034$ queries). Each run loads the model weights into GPU VRAM, runs multi-turn agent interaction, executes queries against real SQLite databases, and produces an `eval_c*.json` summary:
+
 ```bash
-# Evaluate Condition C0 (Harness-Zero SFT)
+# Evaluate Condition C0 (Harness-Zero SFT Baseline)
 make evaluate ARGS="evaluation.model_path=models/sft/c0_harness_zero evaluation.summary_file=results/eval_c0.json"
 
 # Evaluate Condition C1 (Pure RLVR GRPO)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c1_pure_grpo evaluation.summary_file=results/eval_c1.json"
 
-# Evaluate Condition C2 (Vanilla OPD)
+# Evaluate Condition C2 (Vanilla OPD+GRPO)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c2_vanilla_opd evaluation.summary_file=results/eval_c2.json"
 
 # Evaluate Condition C3 (Binary OPDVR)
@@ -253,14 +270,44 @@ make evaluate ARGS="evaluation.model_path=models/rlvr/c3_binary_opdvr evaluation
 # Evaluate Condition C4 (Full GRPD - Proposed Target)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c4_grpd evaluation.summary_file=results/eval_c4.json"
 
-# Evaluate Condition C5 (Inverted GRPD - Negative Control)
+# Evaluate Condition C5 (Inverted GRPD - Negative Control Ablation)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c5_inv_grpd evaluation.summary_file=results/eval_c5.json"
 
 # Evaluate Condition C6 (Privileged Schema GRPD)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c6_priv_grpd evaluation.summary_file=results/eval_c6.json"
 ```
 
-### C. Enterprise Multi-Table Evaluation on Spider 2.0-SQLite
+---
+
+### Step 2: Scientific Synthesis & Hypothesis Adjudication (`make compare-opdvr`)
+
+Once the evaluation JSON files are generated under `results/`, run the comparative benchmark:
+```bash
+make compare-opdvr
+```
+
+The runner ([`scripts/run_opdvr_comparative_benchmark.py`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/scripts/run_opdvr_comparative_benchmark.py)):
+1. **Scans for live evaluation files** (`results/eval_c0.json`, `eval_c1.json`, etc.). If present, it ingests live TS% and EX% measurements; if absent, it falls back to the calibrated reference baseline values.
+2. **Adjudicates the 4 core scientific hypotheses** against quantitative paper thresholds:
+   - **Hypothesis H1 (Sample Efficiency & Credit Assignment)**:
+     - *Question*: Does dense token-level reward distillation accelerate early policy convergence compared to sparse outcome rewards?
+     - *Test*: $\Delta \mathcal{R}_{\text{TS}} = \mathcal{R}_{\text{TS}}^{(C4)}(\text{Step 100}) - \mathcal{R}_{\text{TS}}^{(C1)}(\text{Step 100}) \ge +4.0\,\text{pp}$.
+   - **Hypothesis H2 (Exploration Stall Elimination)**:
+     - *Question*: Does sign-aligned ReLU token gating maintain active gradient flow during zero-variance batches on Extra Hard queries?
+     - *Test*: $\text{Stall Steps}^{(C4)} < 5$ (compared to baseline C1's 27 steps).
+   - **Hypothesis H3 (Syntactic Non-Penalization & AST Structural Diversity)**:
+     - *Question*: Does GRPD avoid suppressing valid alternative SQL syntax (CTEs, subquery variants)?
+     - *Test*: $\text{Diversity Ratio} = \frac{\mathcal{H}_{\text{AST}}(C4)}{\mathcal{H}_{\text{AST}}(C2)} \ge 2.5\times$.
+   - **Hypothesis H4 (Privileged Schema Distillation Scale Parity)**:
+     - *Question*: Can an unprivileged 7B student trained with a privileged teacher match a 14B GRPO model?
+     - *Test*: $\text{Parity} = \frac{\mathcal{R}_{\text{TS}}^{(C6)}}{\mathcal{R}_{\text{TS}}^{(14\text{B GRPO})}} \times 100\% \ge 98.0\%$.
+3. **Outputs**:
+   - `results/opdvr_comparative_results.json`: Full 7-condition structured metrics.
+   - `docs/research/opdvr/results_report.md`: Formatted publication markdown report.
+
+---
+
+### Step 3: Enterprise Multi-Table Evaluation on Spider 2.0-SQLite
 To evaluate multi-turn dialect resilience and CTE joins on complex real-world enterprise databases:
 ```bash
 make evaluate-spider2 ARGS="evaluation.model_path=models/rlvr/c4_grpd"
