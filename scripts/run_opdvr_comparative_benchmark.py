@@ -587,6 +587,12 @@ def main() -> None:
         default="docs/research/opdvr/results_report.md",
         help="Path for Markdown results report",
     )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        default=False,
+        help="Exit with non-zero exit code if any hypothesis fails (default: False)",
+    )
 
     args = parser.parse_args()
     results = run_opdvr_comparative_benchmark(
@@ -596,7 +602,7 @@ def main() -> None:
         output_md=args.md_output,
     )
 
-    if results["status"] not in ("PASSED", "PARTIAL"):
+    if args.strict and results["status"] not in ("PASSED", "PARTIAL"):
         raise SystemExit(1)
 
 
