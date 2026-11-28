@@ -566,6 +566,10 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                     optimizer.step()
                     optimizer.zero_grad(set_to_none=True)
                     step_metrics["policy_loss"] = float(total_policy_loss)
+                    step_metrics["effective_tokens"] = int(effective_tokens)
+                    step_metrics["filtered_groups_ratio"] = float(
+                        1.0 - valid_groups.float().mean().item()
+                    )
                     step_metrics["telemetry/grad_norm"] = float(
                         grad_norm.item() if hasattr(grad_norm, "item") else grad_norm
                     )
