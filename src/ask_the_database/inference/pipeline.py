@@ -346,13 +346,20 @@ class NL2SQLPipeline:
                 gen_kwargs["top_p"] = float(top_p)
 
             with torch.no_grad():
+                was_training = getattr(self.model, "training", False)
+                if hasattr(self.model, "eval"):
+                    self.model.eval()
+                gen_kwargs["use_cache"] = True
                 outputs = self.model.generate(
                     **inputs,
                     **gen_kwargs,
                 )
+                if was_training and hasattr(self.model, "train"):
+                    self.model.train()
             decoded = self.tokenizer.decode(
                 outputs[0][inputs["input_ids"].shape[1] :], skip_special_tokens=True
             )
+            del inputs, outputs
             return str(decoded).strip()
 
         # Heuristic fallback agent when testing or offline

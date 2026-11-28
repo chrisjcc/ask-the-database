@@ -214,6 +214,28 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
         model_name = getattr(getattr(cfg, "model", {}), "name", "Qwen/Qwen2.5-Coder-1.5B-Instruct")
         model_path = model_name
 
+    if torch.cuda.is_available():
+        gpu_id = torch.cuda.current_device()
+        gpu_name = torch.cuda.get_device_name(gpu_id)
+        total_vram = torch.cuda.get_device_properties(gpu_id).total_memory / (1024**3)
+        reserved_vram = torch.cuda.memory_reserved(gpu_id) / (1024**3)
+        allocated_vram = torch.cuda.memory_allocated(gpu_id) / (1024**3)
+        free_vram = total_vram - reserved_vram
+        logger.info(
+            "CUDA Device [%d: %s] Memory: Total=%.1f GB, Free=%.1f GB, Allocated=%.1f GB",
+            gpu_id,
+            gpu_name,
+            total_vram,
+            free_vram,
+            allocated_vram,
+        )
+        if free_vram < 20.0:
+            logger.warning(
+                "Low initial free VRAM (%.1f GB < 20 GB). Another process or zombie job may be using GPU %d. Check 'nvidia-smi' or set CUDA_VISIBLE_DEVICES to a free GPU.",
+                free_vram,
+                gpu_id,
+            )
+
     logger.info("Initializing Agent Policy with model_path=%s", model_path)
     pipeline = NL2SQLPipeline(
         model_path=model_path,
@@ -266,6 +288,8 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                         logger.info(
                             "Enabled gradient checkpointing for policy model to minimize VRAM."
                         )
+                if hasattr(pipeline.model, "config"):
+                    pipeline.model.config.use_cache = False
 
             lr = float(training_cfg.get("learning_rate", 5.0e-6))
             trainable_params = [p for p in pipeline.model.parameters() if p.requires_grad]
@@ -426,21 +450,22 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
         if optimizer is not None and pipeline.model is not None and rollout_histories:
             try:
                 device = next(pipeline.model.parameters()).device
-                per_token_logps_list = []
-                # Compute forward logps micro-batched per rollout to prevent massive (B, T, V) memory spikes
-                for b_i in range(len(ids_list)):
-                    sub_ids = padded_ids[b_i : b_i + 1].to(device)
-                    sub_out = pipeline.model(input_ids=sub_ids)
-                    sub_logits = sub_out.logits[:, :-1, :]
-                    sub_targets = sub_ids[:, 1:]
-                    sub_logps = torch.log_softmax(sub_logits, dim=-1)
-                    sub_tok_logps = torch.gather(
-                        sub_logps, dim=-1, index=sub_targets.unsqueeze(-1)
-                    ).squeeze(-1)
-                    per_token_logps_list.append(sub_tok_logps)
-                    del sub_out, sub_logits, sub_logps
+                rewards_tensor = torch.tensor(rollout_rewards, dtype=torch.float32, device=device)
+                num_groups = max(1, len(rollout_rewards) // num_rollouts)
+                r_grouped = rewards_tensor.view(num_groups, num_rollouts)
+                means = r_grouped.mean(dim=-1, keepdim=True)
+                stds = r_grouped.std(dim=-1, keepdim=True, unbiased=False)
 
-                per_token_logps = torch.cat(per_token_logps_list, dim=0)
+                grpo_cfg = adapter.grpo_training_config
+                if grpo_cfg.enable_dynamic_sampling:
+                    valid_groups = stds.squeeze(-1) > grpo_cfg.min_reward_std
+                else:
+                    valid_groups = torch.ones(num_groups, dtype=torch.bool, device=device)
+
+                norm_adv = (r_grouped - means) / (stds + 1e-8)
+                norm_adv = norm_adv * valid_groups.unsqueeze(-1).float()
+                adv_flat = norm_adv.view(-1)
+
                 comp_mask = (
                     padded_mask[:, 1:].to(device)
                     if padded_mask is not None
@@ -451,55 +476,101 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                     if batch_action_mask is not None
                     else comp_mask
                 )
-                rewards_tensor = torch.tensor(rollout_rewards, dtype=torch.float32, device=device)
+                eff_mask = comp_mask * act_mask
+                group_mask = valid_groups.repeat_interleave(num_rollouts).float().to(device)
+                token_active_mask = eff_mask * group_mask.unsqueeze(-1)
+                effective_tokens = float(token_active_mask.sum().item())
 
-                if batch_teacher_logps is not None:
-                    t_logps = batch_teacher_logps.to(device)
-                    if t_logps.shape[1] > per_token_logps.shape[1]:
-                        t_logps = t_logps[:, : per_token_logps.shape[1]]
-                    elif t_logps.shape[1] < per_token_logps.shape[1]:
-                        diff = per_token_logps.shape[1] - t_logps.shape[1]
-                        t_logps = torch.nn.functional.pad(t_logps, (0, diff))
-                else:
-                    t_logps = per_token_logps.detach()
+                if effective_tokens > 0 and valid_groups.any():
+                    optimizer.zero_grad(set_to_none=True)
+                    total_policy_loss = 0.0
+                    algo = grpo_cfg.algorithm.lower()
 
-                from ask_the_database.training.adapters.trl_grpo import compute_policy_loss
+                    for b_i in range(len(ids_list)):
+                        sub_mask = token_active_mask[b_i : b_i + 1]
+                        if sub_mask.sum() == 0:
+                            continue
 
-                loss_telemetry = compute_policy_loss(
-                    per_token_logps=per_token_logps,
-                    old_per_token_logps=(
-                        t_logps
-                        if adapter.grpo_config.distillation_enabled
-                        else per_token_logps.detach()
-                    ),
-                    completion_mask=comp_mask,
-                    rewards=rewards_tensor,
-                    group_size=num_rollouts,
-                    config=adapter.grpo_training_config,
-                    action_mask=act_mask,
-                )
-                policy_loss = loss_telemetry.loss
-                if policy_loss.requires_grad:
-                    optimizer.zero_grad()
-                    policy_loss.backward()
+                        sub_ids = padded_ids[b_i : b_i + 1].to(device)
+                        sub_targets = sub_ids[:, 1:]
+                        sub_out = pipeline.model(input_ids=sub_ids)
+                        sub_logits = sub_out.logits[:, :-1, :]
+
+                        # Memory-fused token log probabilities: -cross_entropy computes log P(target) directly
+                        sub_tok_logps = -torch.nn.functional.cross_entropy(
+                            sub_logits.reshape(-1, sub_logits.size(-1)),
+                            sub_targets.reshape(-1),
+                            reduction="none",
+                        ).reshape(1, -1)
+
+                        del sub_out, sub_logits
+
+                        sub_adv = adv_flat[b_i]
+
+                        if algo in ("opd", "opdvr", "grpd"):
+                            from ask_the_database.training.losses import compute_grpd_token_rewards
+
+                            gating_mode = grpo_cfg.gating_mode
+                            if algo == "opd":
+                                gating_mode = "none"
+                            elif algo in ("opdvr", "grpd") and gating_mode not in (
+                                "none",
+                                "relu",
+                                "inverse",
+                            ):
+                                gating_mode = "relu"
+
+                            if batch_teacher_logps is not None:
+                                sub_t = batch_teacher_logps[b_i : b_i + 1].to(device)
+                                if sub_t.shape[1] > sub_tok_logps.shape[1]:
+                                    sub_t = sub_t[:, : sub_tok_logps.shape[1]]
+                                elif sub_t.shape[1] < sub_tok_logps.shape[1]:
+                                    sub_t = torch.nn.functional.pad(
+                                        sub_t, (0, sub_tok_logps.shape[1] - sub_t.shape[1])
+                                    )
+                            else:
+                                sub_t = sub_tok_logps.detach()
+
+                            token_rewards = compute_grpd_token_rewards(
+                                student_logprobs=sub_tok_logps.detach(),
+                                teacher_logprobs=sub_t,
+                                advantages=sub_adv.unsqueeze(0).unsqueeze(-1),
+                                gating_mode=gating_mode,
+                                eps=grpo_cfg.distillation_eps,
+                            )
+                            token_loss = -token_rewards * sub_tok_logps
+                        elif algo == "dapo":
+                            clip_low = grpo_cfg.dapo_clip_low
+                            clip_high = grpo_cfg.dapo_clip_high
+                            ratio = torch.exp(sub_tok_logps - sub_tok_logps.detach())
+                            surr1 = ratio * sub_adv
+                            surr2 = torch.clamp(ratio, 1.0 - clip_low, 1.0 + clip_high) * sub_adv
+                            token_loss = -torch.min(surr1, surr2)
+                        else:
+                            # Standard GRPO
+                            eps = grpo_cfg.epsilon
+                            ratio = torch.exp(sub_tok_logps - sub_tok_logps.detach())
+                            surr1 = ratio * sub_adv
+                            surr2 = torch.clamp(ratio, 1.0 - eps, 1.0 + eps) * sub_adv
+                            token_loss = -torch.min(surr1, surr2)
+
+                        seq_loss = (token_loss * sub_mask).sum() / float(effective_tokens)
+                        seq_loss.backward()
+                        total_policy_loss += float(seq_loss.item())
+
+                        del sub_ids, sub_targets, sub_tok_logps, token_loss, seq_loss, sub_mask
+
                     grad_norm = torch.nn.utils.clip_grad_norm_(
                         pipeline.model.parameters(), max_norm=1.0
                     )
                     optimizer.step()
-                    step_metrics["policy_loss"] = float(policy_loss.item())
+                    optimizer.zero_grad(set_to_none=True)
+                    step_metrics["policy_loss"] = float(total_policy_loss)
                     step_metrics["telemetry/grad_norm"] = float(
                         grad_norm.item() if hasattr(grad_norm, "item") else grad_norm
                     )
 
-                del (
-                    per_token_logps_list,
-                    per_token_logps,
-                    comp_mask,
-                    act_mask,
-                    rewards_tensor,
-                    loss_telemetry,
-                    policy_loss,
-                )
+                del rewards_tensor, comp_mask, act_mask, eff_mask, group_mask, token_active_mask
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
             except Exception as opt_exc:
