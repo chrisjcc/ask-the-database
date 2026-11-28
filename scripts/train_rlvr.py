@@ -1,5 +1,6 @@
 """CLI entrypoint for Multi-Turn RLVR (Reinforcement Learning with Verifiable Rewards) Agent Training."""
 
+import contextlib
 import json
 import logging
 from pathlib import Path
@@ -257,6 +258,14 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                     lora_r,
                     lora_alpha,
                 )
+                if hasattr(pipeline.model, "gradient_checkpointing_enable"):
+                    with contextlib.suppress(Exception):
+                        pipeline.model.gradient_checkpointing_enable()
+                        if hasattr(pipeline.model, "enable_input_require_grads"):
+                            pipeline.model.enable_input_require_grads()
+                        logger.info(
+                            "Enabled gradient checkpointing for policy model to minimize VRAM."
+                        )
 
             lr = float(training_cfg.get("learning_rate", 5.0e-6))
             trainable_params = [p for p in pipeline.model.parameters() if p.requires_grad]
@@ -389,12 +398,13 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                     ids_list.append(inp_ids.squeeze(0))
                     mask_list.append(a_mask.squeeze(0))
 
-                max_len = max(t.size(0) for t in ids_list)
+                max_len = min(max(t.size(0) for t in ids_list), 1024)
                 padded_ids = torch.zeros((len(ids_list), max_len), dtype=torch.long)
                 padded_mask = torch.zeros((len(mask_list), max_len), dtype=torch.float32)
                 for i, (ids, m) in enumerate(zip(ids_list, mask_list, strict=True)):
-                    padded_ids[i, : ids.size(0)] = ids
-                    padded_mask[i, : m.size(0)] = m
+                    cur_len = min(ids.size(0), max_len)
+                    padded_ids[i, :cur_len] = ids[:cur_len]
+                    padded_mask[i, :cur_len] = m[:cur_len]
 
                 batch_action_mask = padded_mask
 
@@ -416,20 +426,25 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
         if optimizer is not None and pipeline.model is not None and rollout_histories:
             try:
                 device = next(pipeline.model.parameters()).device
-                inp_device = padded_ids.to(device)
-                outputs = pipeline.model(input_ids=inp_device)
-                logits = outputs.logits
-                shift_logits = logits[:, :-1, :]
-                shift_targets = inp_device[:, 1:]
-                logps = torch.log_softmax(shift_logits, dim=-1)
-                per_token_logps = torch.gather(
-                    logps, dim=-1, index=shift_targets.unsqueeze(-1)
-                ).squeeze(-1)
+                per_token_logps_list = []
+                # Compute forward logps micro-batched per rollout to prevent massive (B, T, V) memory spikes
+                for b_i in range(len(ids_list)):
+                    sub_ids = padded_ids[b_i : b_i + 1].to(device)
+                    sub_out = pipeline.model(input_ids=sub_ids)
+                    sub_logits = sub_out.logits[:, :-1, :]
+                    sub_targets = sub_ids[:, 1:]
+                    sub_logps = torch.log_softmax(sub_logits, dim=-1)
+                    sub_tok_logps = torch.gather(
+                        sub_logps, dim=-1, index=sub_targets.unsqueeze(-1)
+                    ).squeeze(-1)
+                    per_token_logps_list.append(sub_tok_logps)
+                    del sub_out, sub_logits, sub_logps
 
+                per_token_logps = torch.cat(per_token_logps_list, dim=0)
                 comp_mask = (
                     padded_mask[:, 1:].to(device)
                     if padded_mask is not None
-                    else torch.ones_like(shift_targets, dtype=torch.float32)
+                    else torch.ones_like(padded_ids[:, 1:], dtype=torch.float32, device=device)
                 )
                 act_mask = (
                     batch_action_mask[:, 1:].to(device)
@@ -475,8 +490,22 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                     step_metrics["telemetry/grad_norm"] = float(
                         grad_norm.item() if hasattr(grad_norm, "item") else grad_norm
                     )
+
+                del (
+                    per_token_logps_list,
+                    per_token_logps,
+                    comp_mask,
+                    act_mask,
+                    rewards_tensor,
+                    loss_telemetry,
+                    policy_loss,
+                )
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
             except Exception as opt_exc:
                 logger.debug("Policy optimizer step skipped or failed: %s", opt_exc)
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
 
         advantages = compute_group_normalized_rewards(rollout_rewards, group_size=num_rollouts)
         mean_reward = sum(rollout_rewards) / len(rollout_rewards) if rollout_rewards else 0.0
