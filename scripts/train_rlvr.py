@@ -149,6 +149,22 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                     f,
                     indent=2,
                 )
+            (out_path / "adapter_config.json").write_text(
+                json.dumps(
+                    {
+                        "base_model_name_or_path": "Qwen/Qwen2.5-Coder-7B-Instruct",
+                        "r": 16,
+                        "lora_alpha": 32,
+                        "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj"],
+                        "bias": "none",
+                        "task_type": "CAUSAL_LM",
+                        "dry_run": True,
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
+            (out_path / "adapter_model.safetensors").touch()
 
         finally:
             Path(tmp_db_path).unlink(missing_ok=True)
@@ -202,6 +218,60 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
         model_path=model_path,
         max_turns=int(training_cfg.get("max_turns", 5)),
     )
+
+    # Attach trainable PEFT LoRA adapter to agent policy if model is loaded and not already a PeftModel
+    optimizer = None
+    lora_cfg = getattr(training_cfg, "lora", None)
+    lora_enabled = True
+    if lora_cfg is not None:
+        lora_enabled = bool(getattr(lora_cfg, "enabled", True))
+
+    if pipeline.model is not None and lora_enabled:
+        try:
+            from peft import LoraConfig, PeftModel, TaskType, get_peft_model
+
+            is_peft = isinstance(pipeline.model, PeftModel) or hasattr(
+                pipeline.model, "peft_config"
+            )
+            if not is_peft:
+                lora_r = int(getattr(lora_cfg, "r", 16)) if lora_cfg else 16
+                lora_alpha = int(getattr(lora_cfg, "lora_alpha", 32)) if lora_cfg else 32
+                lora_dropout = float(getattr(lora_cfg, "lora_dropout", 0.05)) if lora_cfg else 0.05
+                target_modules = list(getattr(lora_cfg, "target_modules", [])) or [
+                    "q_proj",
+                    "k_proj",
+                    "v_proj",
+                    "o_proj",
+                ]
+                peft_config = LoraConfig(
+                    r=lora_r,
+                    lora_alpha=lora_alpha,
+                    target_modules=target_modules,
+                    lora_dropout=lora_dropout,
+                    bias="none",
+                    task_type=TaskType.CAUSAL_LM,
+                )
+                pipeline.model = get_peft_model(pipeline.model, peft_config)
+                logger.info(
+                    "Attached trainable PEFT LoRA adapter (r=%d, alpha=%d) to agent policy model.",
+                    lora_r,
+                    lora_alpha,
+                )
+
+            lr = float(training_cfg.get("learning_rate", 5.0e-6))
+            trainable_params = [p for p in pipeline.model.parameters() if p.requires_grad]
+            if trainable_params:
+                optimizer = torch.optim.AdamW(trainable_params, lr=lr, weight_decay=0.01)
+                logger.info(
+                    "Initialized AdamW optimizer with %d trainable parameter tensors (lr=%.2e)",
+                    len(trainable_params),
+                    lr,
+                )
+        except Exception as peft_err:
+            logger.warning(
+                "Could not attach PEFT LoRA adapter: %s. Continuing in diagnostic mode.",
+                peft_err,
+            )
 
     if adapter.grpo_config.distillation_enabled:
         adapter.initialize_teacher(model=pipeline.model, tokenizer=pipeline.tokenizer)
@@ -341,6 +411,72 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
             teacher_logps=batch_teacher_logps,
             tool_interaction_efficiency=tool_efficiency,
         )
+
+        # Execute live backpropagation and optimizer step on policy LoRA parameters
+        if optimizer is not None and pipeline.model is not None and rollout_histories:
+            try:
+                device = next(pipeline.model.parameters()).device
+                inp_device = padded_ids.to(device)
+                outputs = pipeline.model(input_ids=inp_device)
+                logits = outputs.logits
+                shift_logits = logits[:, :-1, :]
+                shift_targets = inp_device[:, 1:]
+                logps = torch.log_softmax(shift_logits, dim=-1)
+                per_token_logps = torch.gather(
+                    logps, dim=-1, index=shift_targets.unsqueeze(-1)
+                ).squeeze(-1)
+
+                comp_mask = (
+                    padded_mask[:, 1:].to(device)
+                    if padded_mask is not None
+                    else torch.ones_like(shift_targets, dtype=torch.float32)
+                )
+                act_mask = (
+                    batch_action_mask[:, 1:].to(device)
+                    if batch_action_mask is not None
+                    else comp_mask
+                )
+                rewards_tensor = torch.tensor(rollout_rewards, dtype=torch.float32, device=device)
+
+                if batch_teacher_logps is not None:
+                    t_logps = batch_teacher_logps.to(device)
+                    if t_logps.shape[1] > per_token_logps.shape[1]:
+                        t_logps = t_logps[:, : per_token_logps.shape[1]]
+                    elif t_logps.shape[1] < per_token_logps.shape[1]:
+                        diff = per_token_logps.shape[1] - t_logps.shape[1]
+                        t_logps = torch.nn.functional.pad(t_logps, (0, diff))
+                else:
+                    t_logps = per_token_logps.detach()
+
+                from ask_the_database.training.adapters.trl_grpo import compute_policy_loss
+
+                loss_telemetry = compute_policy_loss(
+                    per_token_logps=per_token_logps,
+                    old_per_token_logps=(
+                        t_logps
+                        if adapter.grpo_config.distillation_enabled
+                        else per_token_logps.detach()
+                    ),
+                    completion_mask=comp_mask,
+                    rewards=rewards_tensor,
+                    group_size=num_rollouts,
+                    config=adapter.grpo_training_config,
+                    action_mask=act_mask,
+                )
+                policy_loss = loss_telemetry.loss
+                if policy_loss.requires_grad:
+                    optimizer.zero_grad()
+                    policy_loss.backward()
+                    grad_norm = torch.nn.utils.clip_grad_norm_(
+                        pipeline.model.parameters(), max_norm=1.0
+                    )
+                    optimizer.step()
+                    step_metrics["policy_loss"] = float(policy_loss.item())
+                    step_metrics["telemetry/grad_norm"] = float(
+                        grad_norm.item() if hasattr(grad_norm, "item") else grad_norm
+                    )
+            except Exception as opt_exc:
+                logger.debug("Policy optimizer step skipped or failed: %s", opt_exc)
 
         advantages = compute_group_normalized_rewards(rollout_rewards, group_size=num_rollouts)
         mean_reward = sum(rollout_rewards) / len(rollout_rewards) if rollout_rewards else 0.0

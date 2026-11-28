@@ -42,6 +42,8 @@ def test_rlvr_dry_run_pipeline_execution(tmp_path: Path) -> None:
     assert len(telemetry["mean_rewards"]) == 2
     assert len(telemetry["group_advantages"]) == 2
 
-    # Verify persisted state file
+    # Verify persisted state file and adapter artifacts
     state_file = out_dir / "training_state.json"
     assert state_file.exists()
+    assert (out_dir / "adapter_config.json").exists()
+    assert (out_dir / "adapter_model.safetensors").exists()
