@@ -297,6 +297,9 @@ smoke-opdvr:
 compare-opdvr:
 	$(PYTHON) scripts/run_opdvr_comparative_benchmark.py $(ARGS)
 
+compare-opdvr-reference:
+	$(PYTHON) scripts/run_opdvr_comparative_benchmark.py --reference-only $(ARGS)
+
 evaluate-zero-budget-mve:
 	$(PYTHON) scripts/run_zero_budget_mve.py $(ARGS)
 

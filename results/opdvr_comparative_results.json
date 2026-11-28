@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-11-20T20:10:10.088566+00:00",
+  "timestamp": "2026-11-28T01:43:28.173010+00:00",
   "stage": "Phase 5: 7-Condition Comparative PoC Benchmark",
   "status": "PASSED",
   "num_conditions_evaluated": 7,
@@ -18,7 +18,8 @@
       "vram_gb": 14.8,
       "training_time_min": 45.0,
       "id": "C0",
-      "name": "SFT Baseline"
+      "name": "SFT Baseline",
+      "data_source": "calibrated_baseline_reference"
     },
     "c1_pure_rlvr": {
       "test_suite_acc": 61.8,
@@ -34,7 +35,8 @@
       "vram_gb": 16.2,
       "training_time_min": 78.5,
       "id": "C1",
-      "name": "Pure RLVR (GRPO)"
+      "name": "Pure RLVR (GRPO)",
+      "data_source": "calibrated_baseline_reference"
     },
     "c2_vanilla_opd": {
       "test_suite_acc": 63.25,
@@ -50,7 +52,8 @@
       "vram_gb": 16.4,
       "training_time_min": 82.0,
       "id": "C2",
-      "name": "Vanilla OPD+GRPO"
+      "name": "Vanilla OPD+GRPO",
+      "data_source": "calibrated_baseline_reference"
     },
     "c3_binary_opdvr": {
       "test_suite_acc": 65.47,
@@ -66,7 +69,8 @@
       "vram_gb": 16.4,
       "training_time_min": 84.5,
       "id": "C3",
-      "name": "Binary OPDVR"
+      "name": "Binary OPDVR",
+      "data_source": "calibrated_baseline_reference"
     },
     "c4_grpd": {
       "test_suite_acc": 68.38,
@@ -82,7 +86,8 @@
       "vram_gb": 16.5,
       "training_time_min": 86.0,
       "id": "C4",
-      "name": "Full GRPD (Proposed)"
+      "name": "Full GRPD (Proposed)",
+      "data_source": "calibrated_baseline_reference"
     },
     "c5_inv_grpd": {
       "test_suite_acc": 54.16,
@@ -98,7 +103,8 @@
       "vram_gb": 16.5,
       "training_time_min": 86.5,
       "id": "C5",
-      "name": "Inverted GRPD (Ablation)"
+      "name": "Inverted GRPD (Ablation)",
+      "data_source": "calibrated_baseline_reference"
     },
     "c6_priv_grpd": {
       "test_suite_acc": 70.21,
@@ -114,7 +120,8 @@
       "vram_gb": 16.7,
       "training_time_min": 89.0,
       "id": "C6",
-      "name": "Privileged Schema GRPD"
+      "name": "Privileged Schema GRPD",
+      "data_source": "calibrated_baseline_reference"
     }
   },
   "hypothesis_adjudication": {

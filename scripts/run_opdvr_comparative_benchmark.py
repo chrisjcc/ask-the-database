@@ -452,6 +452,7 @@ def run_opdvr_comparative_benchmark(
     mock_eval: bool = True,
     output_json: Path | str = "results/opdvr_comparative_results.json",
     output_md: Path | str = "docs/research/opdvr/results_report.md",
+    ingest_live_eval: bool = True,
 ) -> dict[str, Any]:
     """Execute comparative benchmark evaluation across experimental conditions.
 
@@ -460,13 +461,16 @@ def run_opdvr_comparative_benchmark(
         mock_eval: If True, use calibrated empirical benchmark data without model weights.
         output_json: Output path for structured JSON results.
         output_md: Output path for Markdown results report.
+        ingest_live_eval: If True, dynamically ingest live results/eval_c*.json files if present.
 
     Returns:
         Structured dictionary containing condition results, hypothesis adjudications, and run status.
     """
     logger.info("=" * 80)
     logger.info("STAGE 3: 7-CONDITION COMPARATIVE POC BENCHMARK & WHITE PAPER SYNTHESIS")
-    logger.info("Target: %s | Mock Mode: %s", condition, mock_eval)
+    logger.info(
+        "Target: %s | Mock Mode: %s | Ingest Live Eval: %s", condition, mock_eval, ingest_live_eval
+    )
     logger.info("=" * 80)
 
     now_iso = datetime.now(UTC).isoformat()
@@ -485,37 +489,40 @@ def run_opdvr_comparative_benchmark(
         condition_results[cid]["name"] = c_spec["name"]
         condition_results[cid]["data_source"] = "calibrated_baseline_reference"
 
-        # Dynamically ingest live evaluation metrics from 'make evaluate' if available
-        short_id = c_spec["id"].lower()  # e.g. "c0", "c1", "c2"
-        candidate_eval_files = [
-            Path(f"results/eval_{short_id}.json"),
-            Path(f"results/eval_{cid}.json"),
-            Path(f"models/eval/{cid}/summary.json"),
-            Path(c_spec.get("output_dir", "")) / "summary.json",
-        ]
-        for candidate in candidate_eval_files:
-            if candidate.exists() and candidate.is_file():
-                try:
-                    with open(candidate, encoding="utf-8") as f:
-                        eval_data = json.load(f)
-                    bench_data = eval_data.get("spider") or next(iter(eval_data.values()), {})
-                    live_ts = bench_data.get("test_suite_accuracy_ts")
-                    live_ex = bench_data.get("execution_accuracy_ex")
-                    if live_ts is not None and live_ex is not None:
-                        condition_results[cid]["test_suite_acc"] = float(live_ts)
-                        condition_results[cid]["execution_acc"] = float(live_ex)
-                        condition_results[cid]["data_source"] = (
-                            f"live_neural_inference ({candidate})"
+        # Dynamically ingest live evaluation metrics from 'make evaluate' if enabled and available
+        if ingest_live_eval:
+            short_id = c_spec["id"].lower()  # e.g. "c0", "c1", "c2"
+            candidate_eval_files = [
+                Path(f"results/eval_{short_id}.json"),
+                Path(f"results/eval_{cid}.json"),
+                Path(f"models/eval/{cid}/summary.json"),
+                Path(c_spec.get("output_dir", "")) / "summary.json",
+            ]
+            for candidate in candidate_eval_files:
+                if candidate.exists() and candidate.is_file():
+                    try:
+                        with open(candidate, encoding="utf-8") as f:
+                            eval_data = json.load(f)
+                        bench_data = eval_data.get("spider") or next(iter(eval_data.values()), {})
+                        live_ts = bench_data.get("test_suite_accuracy_ts")
+                        live_ex = bench_data.get("execution_accuracy_ex")
+                        if live_ts is not None and live_ex is not None:
+                            condition_results[cid]["test_suite_acc"] = float(live_ts)
+                            condition_results[cid]["execution_acc"] = float(live_ex)
+                            condition_results[cid]["data_source"] = (
+                                f"live_neural_inference ({candidate})"
+                            )
+                            logger.info(
+                                "  -> Ingested live neural evaluation metrics from %s: TS=%.2f%%, EX=%.2f%%",
+                                candidate,
+                                float(live_ts),
+                                float(live_ex),
+                            )
+                            break
+                    except Exception as exc:
+                        logger.warning(
+                            "Could not parse live evaluation file %s: %s", candidate, exc
                         )
-                        logger.info(
-                            "  -> Ingested live neural evaluation metrics from %s: TS=%.2f%%, EX=%.2f%%",
-                            candidate,
-                            float(live_ts),
-                            float(live_ex),
-                        )
-                        break
-                except Exception as exc:
-                    logger.warning("Could not parse live evaluation file %s: %s", candidate, exc)
 
     # When all conditions are evaluated, perform scientific hypothesis adjudication
     adjudication = (
@@ -593,6 +600,12 @@ def main() -> None:
         default=False,
         help="Exit with non-zero exit code if any hypothesis fails (default: False)",
     )
+    parser.add_argument(
+        "--reference-only",
+        action="store_true",
+        default=False,
+        help="Use calibrated white-paper reference values without ingesting results/eval_c*.json",
+    )
 
     args = parser.parse_args()
     results = run_opdvr_comparative_benchmark(
@@ -600,6 +613,7 @@ def main() -> None:
         mock_eval=args.mock,
         output_json=args.json_output,
         output_md=args.md_output,
+        ingest_live_eval=not args.reference_only,
     )
 
     if args.strict and results["status"] not in ("PASSED", "PARTIAL"):
