@@ -130,7 +130,7 @@ train-grpd:
 | Target | Default Configuration | Primary Use Case |
 | :--- | :--- | :--- |
 | `make train-rlvr` | [`configs/training/rlvr.yaml`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/configs/training/rlvr.yaml) | **General RLVR launcher**: Runs any training method (`grpo`, `dapo`, `gspo`, `opd`, `opdvr`, `grpd`) with arbitrary Hydra CLI overrides. |
-| `make train-grpd` | [`configs/training/rlvr_grpd.yaml`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/configs/training/rlvr_grpd.yaml) | **Preset distillation launcher**: Preconfigures GRPD with ReLU gating, base weight sharing, privileged schema injection, and saves checkpoints to `models/rlvr/grpd_final`. |
+| `make train-grpd` | [`configs/training/rlvr_grpd.yaml`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/configs/training/rlvr_grpd.yaml) | **Preset distillation launcher**: Preconfigures GRPD with ReLU gating, base weight sharing, `privileged_schema: false` (enabled explicitly for C6 via `make train-c6-priv-grpd`), and saves checkpoints to `models/rlvr/grpd_final`. |
 
 ---
 
@@ -146,40 +146,40 @@ make train-grpd ARGS="dry_run=true"
 make train-grpd ARGS="dry_run=true training.max_steps=5"
 ```
 
-### B. Launching Specific Algorithmic Conditions
+### B. Stage 1: Training All 7 Experimental Conditions (C0–C6)
 
-#### 1. Condition C4: Full GRPD (Group Relative Policy Distillation)
+Use the dedicated per-condition Makefile targets below so every checkpoint is saved directly to the exact `models/sft/c0_harness_zero` and `models/rlvr/c1..c6` directories consumed by Stage 2 evaluation (`make evaluate`) and Stage 3 adjudication (`make compare-opdvr`). Check `nvidia-smi` first and export an idle GPU index:
+
 ```bash
-make train-grpd
+# ==============================================================================
+# STAGE 1: Training (C0 SFT Baseline + C1–C6 RLVR / OPDVR / GRPD Conditions)
+# ==============================================================================
 
-# Or equivalently using the general launcher:
-make train-rlvr ARGS="training=rlvr_grpd"
+export CUDA_VISIBLE_DEVICES=1
+
+# C0: Harness-Zero SFT Baseline (skip if models/sft/c0_harness_zero already exists)
+make train-c0-sft 2>&1 | tee train_c0_sft.log
+
+# C1: Pure RLVR (GRPO)
+make train-c1-grpo 2>&1 | tee train_c1_grpo.log
+
+# C2: Vanilla OPD + GRPO (Un-gated Distillation)
+make train-c2-opd 2>&1 | tee train_c2_opd.log
+
+# C3: Binary OPDVR (Binary Outcome ReLU-Gated Distillation)
+make train-c3-opdvr 2>&1 | tee train_c3_opdvr.log
+
+# C4: Full GRPD (Proposed — Group-Advantage Sign-Aligned ReLU Gate)
+make train-c4-grpd 2>&1 | tee train_c4_grpd.log
+
+# C5: Inverted GRPD (Negative Control Ablation — Inverted ReLU Gate)
+make train-c5-inv-grpd 2>&1 | tee train_c5_inv_grpd.log
+
+# C6: Privileged Schema GRPD (Full Oracle DDL Injected into Teacher)
+make train-c6-priv-grpd 2>&1 | tee train_c6_priv_grpd.log
 ```
 
-#### 2. Condition C6: Privileged Schema Teacher GRPD
-```bash
-make train-grpd ARGS="training.distillation.privileged_schema=true"
-```
-
-#### 3. Condition C3: Binary OPDVR
-```bash
-make train-rlvr ARGS="training.algorithm=opdvr training.distillation.enabled=true training.distillation.gating_mode=relu"
-```
-
-#### 4. Condition C2: Vanilla OPD (Un-gated Baseline)
-```bash
-make train-rlvr ARGS="training.algorithm=opd training.distillation.enabled=true training.distillation.gating_mode=none"
-```
-
-#### 5. Condition C5: Inverted GRPD (Negative Control Ablation)
-```bash
-make train-grpd ARGS="training.distillation.gating_mode=inverse"
-```
-
-#### 6. Condition C1: Pure RLVR Baseline (GRPO without Distillation)
-```bash
-make train-rlvr ARGS="training.algorithm=grpo training.distillation.enabled=false"
-```
+> **Custom Overrides**: Each target accepts `ARGS="..."` for Hydra overrides (for example, `make train-c4-grpd ARGS="training.max_steps=100"`), and generic launchers (`make train-rlvr`, `make train-grpd`) remain available for ad-hoc experiments.
 
 ---
 
@@ -255,25 +255,29 @@ flowchart TD
 Execute `make evaluate` on each trained condition checkpoint over the Spider 1.0 Dev split ($N=1,034$ queries). Each run loads the model weights into GPU VRAM, runs multi-turn agent interaction, executes queries against real SQLite databases, and produces an `eval_c*.json` summary:
 
 ```bash
-# Evaluate Condition C0 (Harness-Zero SFT Baseline)
+# ==============================================================================
+# STAGE 2: Spider 1.0 Dev Evaluation (1,034 Queries)
+# ==============================================================================
+
+# C0: Harness-Zero SFT Baseline
 make evaluate ARGS="evaluation.model_path=models/sft/c0_harness_zero evaluation.summary_file=results/eval_c0.json"
 
-# Evaluate Condition C1 (Pure RLVR GRPO)
+# C1: Pure RLVR (GRPO)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c1_pure_grpo evaluation.summary_file=results/eval_c1.json"
 
-# Evaluate Condition C2 (Vanilla OPD+GRPO)
+# C2: Vanilla OPD + GRPO (Un-gated Distillation)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c2_vanilla_opd evaluation.summary_file=results/eval_c2.json"
 
-# Evaluate Condition C3 (Binary OPDVR)
+# C3: Binary OPDVR (Binary Outcome ReLU-Gated Distillation)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c3_binary_opdvr evaluation.summary_file=results/eval_c3.json"
 
-# Evaluate Condition C4 (Full GRPD - Proposed Target)
+# C4: Full GRPD (Proposed — Group-Advantage Sign-Aligned ReLU Gate)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c4_grpd evaluation.summary_file=results/eval_c4.json"
 
-# Evaluate Condition C5 (Inverted GRPD - Negative Control Ablation)
+# C5: Inverted GRPD (Negative Control Ablation — Inverted ReLU Gate)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c5_inv_grpd evaluation.summary_file=results/eval_c5.json"
 
-# Evaluate Condition C6 (Privileged Schema GRPD)
+# C6: Privileged Schema GRPD (Full Oracle DDL Injected into Teacher)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c6_priv_grpd evaluation.summary_file=results/eval_c6.json"
 ```
 
