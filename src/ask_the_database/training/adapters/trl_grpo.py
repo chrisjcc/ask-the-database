@@ -510,6 +510,7 @@ class TRLGRPOAdapter(BaseRLAdapter):
             self.grpo_config = GRPOTrainingConfig.from_dict_config(config)
 
         self.output_dir = Path(self.grpo_config.output_dir)
+        self.teacher: Any | None = None
 
     def initialize_models(self) -> None:
         """Initialize actor policy and tokenizer."""

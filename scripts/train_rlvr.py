@@ -475,8 +475,9 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
 
                 batch_action_mask = padded_mask
 
-                if adapter.teacher is not None and pipeline.model is not None:
-                    batch_teacher_logps = adapter.teacher.compute_aligned_logprobs_for_messages(
+                teacher = getattr(adapter, "teacher", None)
+                if teacher is not None and pipeline.model is not None:
+                    batch_teacher_logps = teacher.compute_aligned_logprobs_for_messages(
                         rollout_histories=rollout_histories,
                         student_padded_ids=padded_ids,
                         db_id=instance.get("db_id"),
