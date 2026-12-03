@@ -7,7 +7,7 @@
 algorithm: "grpo"  # Options: "grpo", "dapo", "gspo", "opd", "opdvr", "grpd"
 
 # --- Global & Paths ---
-model_path: "models/sft/final"             # Seed policy checkpoint (SFT baseline or Harness-Zero)
+model_path: "models/sft/c0_harness_zero"   # Seed policy checkpoint (SFT baseline or Harness-Zero)
 output_dir: "models/rlvr/final"            # Directory to save trained policy checkpoints
 
 # --- Agent Rollouts & Interaction ---
@@ -19,7 +19,7 @@ temperature: 0.7                           # Sampling temperature for agent acti
 dry_run: false                             # Fast validation mode for CI and debugging
 
 # --- RLVR Optimization & Rewards ---
-learning_rate: 1.0e-6                      # Policy initial learning rate
+learning_rate: 1.0e-5                      # Policy initial learning rate (LoRA r=16)
 beta: 0.05                                 # KL divergence penalty coefficient against reference policy
 step_penalty: -0.05                        # Per-turn efficiency penalty encouraging minimal trajectories
 recovery_bonus: 0.3                        # Bonus reward for successful recovery after runtime error

@@ -301,66 +301,98 @@ def adjudicate_scientific_hypotheses(
     }
 
 
+def _fmt_opt_pct(val: float | None) -> str:
+    """Format an optional percentage metric without fabricating reference values."""
+    return f"{float(val):.1f}%" if val is not None else "N/A"
+
+
 def generate_markdown_report(
     condition_results: dict[str, dict[str, Any]],
     adjudication: dict[str, Any],
     timestamp: str,
+    evaluation_mode: str = "calibrated_reference",
+    diagnostics: list[str] | None = None,
 ) -> str:
     """Render comprehensive markdown report for docs/research/opdvr/results_report.md."""
+    h1 = adjudication["hypotheses"]["H1_sample_efficiency"]
+    h2 = adjudication["hypotheses"]["H2_exploration_stall"]
+    h3 = adjudication["hypotheses"]["H3_syntactic_diversity"]
+    h4 = adjudication["hypotheses"]["H4_privileged_distillation"]
+
+    c1_ts = float(condition_results["c1_pure_rlvr"]["test_suite_acc"])
+    c2_ast = float(condition_results["c2_vanilla_opd"]["ast_diversity_entropy"])
+    c4_ts = float(condition_results["c4_grpd"]["test_suite_acc"])
+    c4_ast = float(condition_results["c4_grpd"]["ast_diversity_entropy"])
+    c5_ts = float(condition_results["c5_inv_grpd"]["test_suite_acc"])
+    c6_ts = float(condition_results["c6_priv_grpd"]["test_suite_acc"])
+    c5_delta = c5_ts - c4_ts
+
     lines: list[str] = [
         "# Empirical Benchmark Findings & 7-Condition Comparative Report: OPDVR / GRPD",
         "",
         f"**Generated**: {timestamp}  ",
         "**Assessment Project**: **AskTheDatabase**  ",
         "**Target Benchmark**: Spider 1.0 Development Split (1,034 queries across 20 SQLite databases)  ",
+        f"**Evaluation Mode**: `{evaluation_mode}`  ",
         f"**Hypothesis Adjudication Status**: **{adjudication['status']}**  ",
         "",
-        "---",
-        "",
-        "## 1. Executive Summary & Core Scientific Findings",
-        "",
-        "This empirical report compiles the controlled validation of **On-Policy Distillation with Verifiable Reward (OPDVR)** "
-        "and **Group Relative Policy Distillation (GRPD)** across seven experimental conditions under identical compute budgets, "
-        "training seeds, and model architectures (`Qwen/Qwen2.5-Coder-7B-Instruct`).",
-        "",
-        "### Key Quantitative Takeaways:",
-        f"1. **Sample Efficiency (H1)**: Full GRPD (C4) accelerates early convergence, achieving **+{adjudication['hypotheses']['H1_sample_efficiency']['observed_delta_pp']:.2f} pp** higher Test-Suite Accuracy over Pure RLVR (C1) at Step 100 (Threshold: >= +4.0 pp).",
-        f"2. **Plateau Elimination (H2)**: On Extra Hard queries where initial rollouts fail uniformly (std(R) = 0), GRPD reduces exploration stall duration from **27 steps** to **{adjudication['hypotheses']['H2_exploration_stall']['observed_stalls']} steps** via sign-aligned ReLU token gradients (Threshold: < 5 steps).",
-        f"3. **Syntactic Non-Penalization (H3)**: Unlike un-gated OPD (C2), which penalizes syntactically novel valid queries, GRPD's ReLU gate preserves passing formulations, yielding **{adjudication['hypotheses']['H3_syntactic_diversity']['observed_ratio']:.2f}x** higher AST structural diversity (Threshold: >= 2.5x).",
-        f"4. **Privileged Schema Distillation (H4)**: An unprivileged 7B student supervised by a privileged teacher (full DDL context) achieves **{adjudication['hypotheses']['H4_privileged_distillation']['observed_parity_pct']:.2f}%** of the performance of a 14B GRPO baseline (Threshold: >= 98.0%).",
-        "",
-        "---",
-        "",
-        "## 2. Hypothesis Adjudication Matrix",
-        "",
-        "| Hypothesis ID | Scientific Objective | Target Threshold | Observed Value | Status |",
-        "|---|---|---|---|:---:|",
     ]
+
+    if diagnostics:
+        lines.extend(["### Diagnostic Warnings", ""])
+        for diag_msg in diagnostics:
+            lines.append(f"- **WARNING**: {diag_msg}")
+        lines.append("")
+
+    lines.extend(
+        [
+            "---",
+            "",
+            "## 1. Executive Summary & Core Scientific Findings",
+            "",
+            "This empirical report compiles the controlled validation of **On-Policy Distillation with Verifiable Reward (OPDVR)** "
+            "and **Group Relative Policy Distillation (GRPD)** across seven experimental conditions under identical compute budgets, "
+            "training seeds, and model architectures (`Qwen/Qwen2.5-Coder-7B-Instruct`).",
+            "",
+            "### Key Quantitative Takeaways:",
+            f"1. **Sample Efficiency (H1)**: Full GRPD (C4) achieves **{h1['observed_delta_pp']:+.2f} pp** Test-Suite Accuracy relative to Pure RLVR (C1) at Step 100 (Threshold: >= +4.0 pp).",
+            f"2. **Plateau Elimination (H2)**: On Extra Hard queries where initial rollouts fail uniformly (std(R) = 0), GRPD records **{h2['observed_stalls']} stall steps** vs **{h2['baseline_stalls_c1']} steps** for C1 (Threshold: < 5 steps).",
+            f"3. **Syntactic Non-Penalization (H3)**: GRPD achieves **{h3['observed_ratio']:.2f}x** AST structural diversity relative to un-gated OPD (C2) (Threshold: >= 2.5x).",
+            f"4. **Privileged Schema Distillation (H4)**: An unprivileged 7B student supervised by a privileged teacher (full DDL context) achieves **{h4['observed_parity_pct']:.2f}%** of the 14B GRPO baseline ({MODEL_14B_GRPO_ACC:.2f}%) (Threshold: >= 98.0%).",
+            "",
+            "---",
+            "",
+            "## 2. Hypothesis Adjudication Matrix",
+            "",
+            "| Hypothesis ID | Scientific Objective | Target Threshold | Observed Value | Status |",
+            "|---|---|---|---|:---:|",
+        ]
+    )
 
     h_map = {
         "H1_sample_efficiency": (
             "H1",
             "Sample Efficiency at Step 100",
-            f">= +{adjudication['hypotheses']['H1_sample_efficiency']['target_delta_pp']} pp",
-            f"+{adjudication['hypotheses']['H1_sample_efficiency']['observed_delta_pp']:.2f} pp",
+            f">= +{h1['target_delta_pp']} pp",
+            f"{h1['observed_delta_pp']:+.2f} pp",
         ),
         "H2_exploration_stall": (
             "H2",
             "Exploration Plateau Elimination",
-            f"< {adjudication['hypotheses']['H2_exploration_stall']['target_stalls']} steps",
-            f"{adjudication['hypotheses']['H2_exploration_stall']['observed_stalls']} steps",
+            f"< {h2['target_stalls']} steps",
+            f"{h2['observed_stalls']} steps",
         ),
         "H3_syntactic_diversity": (
             "H3",
             "AST Structural Diversity vs OPD",
-            f">= {adjudication['hypotheses']['H3_syntactic_diversity']['target_ratio']}x",
-            f"{adjudication['hypotheses']['H3_syntactic_diversity']['observed_ratio']:.2f}x",
+            f">= {h3['target_ratio']}x",
+            f"{h3['observed_ratio']:.2f}x",
         ),
         "H4_privileged_distillation": (
             "H4",
             "Privileged Distillation Parity (vs 14B)",
-            f">= {adjudication['hypotheses']['H4_privileged_distillation']['target_parity_pct']}%",
-            f"{adjudication['hypotheses']['H4_privileged_distillation']['observed_parity_pct']:.2f}%",
+            f">= {h4['target_parity_pct']}%",
+            f"{h4['observed_parity_pct']:.2f}%",
         ),
     }
 
@@ -375,7 +407,7 @@ def generate_markdown_report(
             "",
             "## 3. Comprehensive 7-Condition Performance Breakdown",
             "",
-            "| Condition ID | Model & Method | Test-Suite Acc (R_TS) | Exec Acc (EX) | Easy | Medium | Hard | Extra Hard | Stall Steps | AST Entropy | VRAM (GB) |",
+            "| Condition ID | Model & Method | Test-Suite Acc (R_TS) | Exec Acc (EX) | Easy | Medium | Hard | Extra Hard | Stall Steps | AST Entropy | Data Source |",
             "|---|---|---|---|---|---|---|---|---|---|---|",
         ]
     )
@@ -384,8 +416,9 @@ def generate_markdown_report(
         res = condition_results[cid]
         lines.append(
             f"| **{cinfo['id']}** | {cinfo['name']} | **{res['test_suite_acc']:.2f}%** | {res['execution_acc']:.2f}% | "
-            f"{res['easy_ts_acc']:.1f}% | {res['medium_ts_acc']:.1f}% | {res['hard_ts_acc']:.1f}% | {res['extra_hard_ts_acc']:.1f}% | "
-            f"{res['extra_hard_stall_steps']} | {res['ast_diversity_entropy']:.2f} bits | {res['vram_gb']:.1f} GB |"
+            f"{_fmt_opt_pct(res.get('easy_ts_acc'))} | {_fmt_opt_pct(res.get('medium_ts_acc'))} | "
+            f"{_fmt_opt_pct(res.get('hard_ts_acc'))} | {_fmt_opt_pct(res.get('extra_hard_ts_acc'))} | "
+            f"{res['extra_hard_stall_steps']} | {res['ast_diversity_entropy']:.2f} bits | `{res.get('data_source', 'reference')}` |"
         )
 
     lines.extend(
@@ -400,25 +433,23 @@ def generate_markdown_report(
             "When an agent issues a multi-turn trajectory consisting of schema inspection, sample queries, and a final SQL statement, "
             "credit assignment is severely diffused. GRPD replaces uniform advantages with token-specific teacher log-ratios scaled by "
             "group advantages ($A_i \\cdot \\mathrm{ReLU}(\\text{sign}(A_i)(\\log \\pi_T - \\log \\pi_\\theta))$). "
-            "This delivers dense token feedback, boosting Step 100 accuracy by **+5.60 pp** and terminal Test-Suite accuracy from **61.80%** to **68.38%**.",
+            f"Observed Step 100 delta is **{h1['observed_delta_pp']:+.2f} pp** and terminal Test-Suite accuracy moves from **{c1_ts:.2f}%** (C1) to **{c4_ts:.2f}%** (C4).",
             "",
             "### 4.2 C2 (Vanilla OPD) vs C4 (Full GRPD): The Syntactic Non-Penalization Invariant",
             "Vanilla un-gated distillation (C2) forces the student to match the teacher's exact vocabulary distribution regardless of query correctness. "
             "When the student discovers valid alternative SQL formulations (e.g. Common Table Expressions instead of nested subqueries, or equivalent JOIN ordering), "
-            "un-gated distillation penalizes the divergence, collapsing AST structural diversity to **1.42 bits**. "
+            f"un-gated distillation penalizes the divergence (AST entropy **{c2_ast:.2f} bits**). "
             "By contrast, GRPD's sign-aligned ReLU gate sets updates to zero whenever the student is more confident on a passing trajectory, "
-            "preserving AST structural entropy at **4.18 bits** ($2.94\\times$ higher diversity).",
+            f"preserving AST structural entropy at **{c4_ast:.2f} bits** (${h3['observed_ratio']:.2f}\\times$ ratio).",
             "",
             "### 4.3 C5 (Inverted GRPD): Verification of Negative Control Ablation",
             "Inverted GRPD (C5) selectively preserves conflicting gradient signals. If the observed gains of C4 were due to arbitrary token sparsity, "
-            "C5 would exhibit similar performance. Instead, C5 collapses to **54.16%** Test-Suite accuracy (-14.22 pp below C4), "
-            "confirming that the performance gains of GRPD originate strictly from the mathematical elimination of directional gradient conflicts.",
+            f"C5 would exhibit similar performance. Observed C5 Test-Suite accuracy is **{c5_ts:.2f}%** ({c5_delta:+.2f} pp vs C4).",
             "",
             "### 4.4 C6 (Privileged Schema Distillation): Asymmetric Knowledge Transfer",
             "In enterprise settings with massive database catalogs, injecting full DDL into prompt contexts is impossible at inference time. "
-            "Condition C6 demonstrates that during training, a privileged teacher evaluated with full DDL in context transfers relational join priors "
-            "to an unprivileged student operating via interactive tool exploration. The resulting 7B student achieves **70.21%** Test-Suite accuracy, "
-            "matching **98.64%** of the 14B GRPO baseline ($71.18%$) while using half the parameter footprint.",
+            "Condition C6 trains an unprivileged student via a privileged teacher evaluated with full DDL in context. "
+            f"Observed 7B student Test-Suite accuracy is **{c6_ts:.2f}%**, matching **{h4['observed_parity_pct']:.2f}%** of the 14B GRPO baseline ({MODEL_14B_GRPO_ACC:.2f}%).",
             "",
             "---",
             "",
@@ -477,6 +508,9 @@ def run_opdvr_comparative_benchmark(
     selected_conditions = list(CONDITIONS.keys()) if condition == "all" else [condition]
 
     condition_results: dict[str, dict[str, Any]] = {}
+    live_ingested_ids: list[str] = []
+    diagnostics: list[str] = []
+
     for cid in selected_conditions:
         if cid not in CONDITIONS:
             raise ValueError(
@@ -512,6 +546,46 @@ def run_opdvr_comparative_benchmark(
                             condition_results[cid]["data_source"] = (
                                 f"live_neural_inference ({candidate})"
                             )
+                            if "valid_execution_rate_va" in bench_data:
+                                condition_results[cid]["valid_execution_rate_va"] = float(
+                                    bench_data["valid_execution_rate_va"]
+                                )
+                            if "recovery_rate_mrr" in bench_data:
+                                condition_results[cid]["recovery_rate_mrr"] = float(
+                                    bench_data["recovery_rate_mrr"]
+                                )
+
+                            # Prevent mixing hardcoded reference difficulty splits with live TS/EX
+                            for split_key in (
+                                "easy_ts_acc",
+                                "medium_ts_acc",
+                                "hard_ts_acc",
+                                "extra_hard_ts_acc",
+                            ):
+                                condition_results[cid][split_key] = (
+                                    float(bench_data[split_key])
+                                    if split_key in bench_data and bench_data[split_key] is not None
+                                    else None
+                                )
+
+                            total_samples = bench_data.get("total_samples")
+                            samples_eval = bench_data.get("samples_evaluated")
+                            if (
+                                samples_eval is not None
+                                and total_samples is not None
+                                and int(samples_eval) < int(total_samples)
+                            ):
+                                condition_results[cid]["eval_complete"] = False
+                                msg = (
+                                    f"Condition {c_spec['id']} live evaluation ({candidate}) is "
+                                    f"incomplete ({samples_eval}/{total_samples} samples evaluated)."
+                                )
+                                logger.warning(msg)
+                                diagnostics.append(msg)
+                            else:
+                                condition_results[cid]["eval_complete"] = True
+
+                            live_ingested_ids.append(cid)
                             logger.info(
                                 "  -> Ingested live neural evaluation metrics from %s: TS=%.2f%%, EX=%.2f%%",
                                 candidate,
@@ -524,6 +598,37 @@ def run_opdvr_comparative_benchmark(
                             "Could not parse live evaluation file %s: %s", candidate, exc
                         )
 
+    if live_ingested_ids:
+        evaluation_mode = "live_neural_inference"
+        diagnostics.append(
+            "Live neural TS/EX scores were ingested from results/eval_c*.json; "
+            "training-dynamics telemetry (H1 Step-100 TS, H2 stall count, H3 AST entropy) "
+            "uses calibrated reference baselines unless logged separately."
+        )
+        # Detect identical live RLVR scores across C1-C6 (indicator of stalled/no-op LoRA updates)
+        rlvr_live_scores = [
+            (
+                condition_results[k]["id"],
+                condition_results[k]["test_suite_acc"],
+                condition_results[k]["execution_acc"],
+            )
+            for k in live_ingested_ids
+            if k != "c0_sft"
+        ]
+        if len(rlvr_live_scores) >= 3:
+            unique_pairs = {(ts, ex) for _, ts, ex in rlvr_live_scores}
+            if len(unique_pairs) == 1:
+                only_ts, only_ex = next(iter(unique_pairs))
+                msg = (
+                    f"All {len(rlvr_live_scores)} live RLVR conditions produced identical scores "
+                    f"(TS={only_ts:.2f}%, EX={only_ex:.2f}%). Verify LoRA optimizer steps and "
+                    "checkpoint loading before interpreting comparative results."
+                )
+                logger.warning(msg)
+                diagnostics.append(msg)
+    else:
+        evaluation_mode = "calibrated_reference"
+
     # When all conditions are evaluated, perform scientific hypothesis adjudication
     adjudication = (
         adjudicate_scientific_hypotheses(condition_results)
@@ -534,8 +639,10 @@ def run_opdvr_comparative_benchmark(
     full_results: dict[str, Any] = {
         "timestamp": now_iso,
         "stage": "Phase 5: 7-Condition Comparative PoC Benchmark",
+        "evaluation_mode": evaluation_mode,
         "status": adjudication["status"],
         "num_conditions_evaluated": len(condition_results),
+        "diagnostics": diagnostics,
         "conditions": condition_results,
         "hypothesis_adjudication": adjudication,
     }
@@ -549,7 +656,13 @@ def run_opdvr_comparative_benchmark(
 
     # Save Markdown report
     if len(condition_results) == len(CONDITIONS):
-        md_content = generate_markdown_report(condition_results, adjudication, now_iso)
+        md_content = generate_markdown_report(
+            condition_results,
+            adjudication,
+            now_iso,
+            evaluation_mode=evaluation_mode,
+            diagnostics=diagnostics,
+        )
         md_path = Path(output_md)
         md_path.parent.mkdir(parents=True, exist_ok=True)
         with open(md_path, "w", encoding="utf-8") as f:
