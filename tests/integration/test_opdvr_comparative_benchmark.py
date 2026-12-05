@@ -119,3 +119,66 @@ def test_adjudicate_hypotheses_boundary_failure() -> None:
     assert adj["hypotheses"]["H2_exploration_stall"]["passed"] is False
     assert adj["hypotheses"]["H3_syntactic_diversity"]["passed"] is False
     assert adj["hypotheses"]["H4_privileged_distillation"]["passed"] is False
+
+
+def test_comparative_benchmark_live_ingestion_diagnostics(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    """Verify live eval ingestion does not mix hardcoded difficulty splits and flags anomalies."""
+    import pytest
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    monkeypatch.chdir(tmp_path)
+
+    results_dir = tmp_path / "results"
+    results_dir.mkdir(parents=True, exist_ok=True)
+
+    # C0 SFT complete; C1-C6 identical scores with C2 incomplete
+    (results_dir / "eval_c0.json").write_text(
+        json.dumps(
+            {
+                "spider": {
+                    "total_samples": 1034,
+                    "test_suite_accuracy_ts": 38.39,
+                    "execution_accuracy_ex": 40.14,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    for short in ("c1", "c2", "c3", "c4", "c5", "c6"):
+        payload: dict[str, object] = {
+            "total_samples": 1034,
+            "test_suite_accuracy_ts": 38.68,
+            "execution_accuracy_ex": 41.59,
+        }
+        if short == "c2":
+            payload["samples_evaluated"] = 381
+        (results_dir / f"eval_{short}.json").write_text(
+            json.dumps({"spider": payload}),
+            encoding="utf-8",
+        )
+
+    json_path = tmp_path / "out.json"
+    md_path = tmp_path / "report.md"
+
+    results = run_opdvr_comparative_benchmark(
+        condition="all",
+        mock_eval=True,
+        output_json=json_path,
+        output_md=md_path,
+        ingest_live_eval=True,
+    )
+
+    assert results["evaluation_mode"] == "live_neural_inference"
+    assert results["conditions"]["c4_grpd"]["easy_ts_acc"] is None
+    assert results["conditions"]["c2_vanilla_opd"]["eval_complete"] is False
+    assert any("incomplete (381/1034" in d for d in results["diagnostics"])
+    assert any("produced identical scores" in d for d in results["diagnostics"])
+
+    md_text = md_path.read_text(encoding="utf-8")
+    assert "`live_neural_inference`" in md_text
+    assert "| N/A | N/A | N/A | N/A |" in md_text
+    # Ensure Section 4 reflects live 38.68% instead of hardcoded 70.21%
+    assert "70.21%" not in md_text
+    assert "**38.68%**" in md_text

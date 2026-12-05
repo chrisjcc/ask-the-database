@@ -37,6 +37,7 @@ class PrivilegedSchemaTeacher:
         max_context_length: int = 4096,
         max_ddl_tokens: int = 2500,
         databases_dir: str | Path | None = None,
+        teacher_adapter_name: str | None = None,
     ) -> None:
         """Initialize the Privileged Schema Teacher.
 
@@ -44,10 +45,14 @@ class PrivilegedSchemaTeacher:
             model: PyTorch model or Hugging Face PreTrainedModel.
             tokenizer: Optional tokenizer for token length calculations and prompt formatting.
             is_shared_base: If True, indicates the teacher shares the base model with the student
-                and must disable LoRA adapters during forward passes.
+                and switches to a frozen reference adapter or disables LoRA adapters during forward passes.
             max_context_length: Maximum total context tokens supported by the teacher.
             max_ddl_tokens: Maximum token budget allocated to the injected DDL schema.
             databases_dir: Optional root directory containing SQLite database files.
+            teacher_adapter_name: Optional PEFT adapter name (e.g. ``"teacher_sft"``) hosting a
+                frozen SFT reference policy on the shared base model. When provided, teacher scoring
+                activates this reference adapter instead of stripping LoRA weights down to the raw
+                pre-SFT base model.
         """
         self.model = model
         self.tokenizer = tokenizer
@@ -55,15 +60,45 @@ class PrivilegedSchemaTeacher:
         self.max_context_length = max_context_length
         self.max_ddl_tokens = max_ddl_tokens
         self.databases_dir = Path(databases_dir) if databases_dir else None
+        self.teacher_adapter_name = teacher_adapter_name
 
     @contextmanager
     def disable_adapter_context(self) -> Generator[None, None, None]:
-        """Context manager to disable LoRA/PEFT adapters during teacher forward scoring."""
+        """Context manager activating the frozen reference teacher on the shared base model.
+
+        When ``teacher_adapter_name`` is configured (Dual-Adapter Reference Teacher architecture),
+        temporarily activates the frozen SFT reference adapter (e.g. ``"teacher_sft"``) and
+        restores the student's trainable adapter (e.g. ``"default"``) on exit. Otherwise falls
+        back to disabling LoRA adapters via ``model.disable_adapter()``.
+        """
         if not self.is_shared_base:
             yield
             return
 
-        # 1. Standard Hugging Face PEFT model interface
+        # 0. Dual-Adapter Reference Teacher: switch to frozen SFT reference adapter on shared base
+        if (
+            self.teacher_adapter_name
+            and hasattr(self.model, "set_adapter")
+            and callable(self.model.set_adapter)
+        ):
+            raw_active = getattr(self.model, "active_adapter", "default")
+            prev_adapter = (
+                raw_active[0]
+                if isinstance(raw_active, list | tuple) and raw_active
+                else (str(raw_active) if raw_active else "default")
+            )
+            self.model.set_adapter(self.teacher_adapter_name)
+            try:
+                yield
+            finally:
+                self.model.set_adapter(prev_adapter)
+                if hasattr(self.model, "named_parameters"):
+                    for p_name, p in self.model.named_parameters():
+                        if "lora_" in p_name:
+                            p.requires_grad = self.teacher_adapter_name not in p_name
+            return
+
+        # 1. Standard Hugging Face PEFT model interface (when base model is already SFT-merged)
         if hasattr(self.model, "disable_adapter") and callable(self.model.disable_adapter):
             with self.model.disable_adapter():
                 yield
@@ -215,6 +250,18 @@ class PrivilegedSchemaTeacher:
         # 2. Standard prompt: prepend schema block before user instructions
         return f"{schema_block}\n\n{base_prompt}"
 
+    def _resolve_model_device(self) -> torch.device | None:
+        """Resolve the PyTorch device hosting the teacher model parameters."""
+        dev = getattr(self.model, "device", None)
+        if isinstance(dev, torch.device):
+            return dev
+        if isinstance(dev, str):
+            return torch.device(dev)
+        try:
+            return next(self.model.parameters()).device
+        except (StopIteration, AttributeError):
+            return None
+
     @torch.no_grad()
     def compute_action_logprobs(
         self,
@@ -224,6 +271,10 @@ class PrivilegedSchemaTeacher:
     ) -> torch.Tensor:
         """Compute teacher log-probabilities on tokens in input_ids.
 
+        Automatically aligns input tensors to the model's device (e.g. CUDA) and
+        scores sequences micro-batched with fused cross-entropy to avoid
+        materializing large (B, L, V) logit tensors in VRAM.
+
         Args:
             input_ids: Input token ID tensor of shape (B, L).
             attention_mask: Optional attention mask of shape (B, L).
@@ -231,7 +282,8 @@ class PrivilegedSchemaTeacher:
                 If provided, positions corresponding to prompt tokens are set to 0.0 log-probability.
 
         Returns:
-            Token log-probabilities tensor of shape (B, L - 1) matching next-token predictions.
+            Token log-probabilities tensor of shape (B, L - 1) matching next-token predictions,
+            placed on the same device as the input tensor.
         """
         if input_ids.dim() != 2:
             raise ValueError(f"input_ids must be 2D tensor (B, L), got shape {input_ids.shape}")
@@ -240,25 +292,49 @@ class PrivilegedSchemaTeacher:
         if seq_len < 2:
             raise ValueError(f"Sequence length must be >= 2 for next-token scoring, got {seq_len}")
 
+        orig_device = input_ids.device
+        model_device = self._resolve_model_device()
+        was_training = getattr(self.model, "training", False)
+
+        per_seq_logprobs: list[torch.Tensor] = []
+
         # Execute forward pass with LoRA adapters disabled when sharing base model
         with self.disable_adapter_context():
-            kwargs: dict[str, Any] = {}
-            if attention_mask is not None:
-                kwargs["attention_mask"] = attention_mask
+            if hasattr(self.model, "eval"):
+                self.model.eval()
+            try:
+                for b_i in range(b):
+                    sub_ids = input_ids[b_i : b_i + 1]
+                    if model_device is not None and sub_ids.device != model_device:
+                        sub_ids = sub_ids.to(model_device)
 
-            outputs = self.model(input_ids, **kwargs)
-            logits = getattr(outputs, "logits", outputs)
+                    kwargs: dict[str, Any] = {}
+                    if attention_mask is not None:
+                        sub_attn = attention_mask[b_i : b_i + 1]
+                        if model_device is not None and sub_attn.device != model_device:
+                            sub_attn = sub_attn.to(model_device)
+                        kwargs["attention_mask"] = sub_attn
 
-        # Next-token prediction: logits at position t predict token at position t + 1
-        shift_logits = logits[:, :-1, :]  # (B, L - 1, V)
-        shift_targets = input_ids[:, 1:]  # (B, L - 1)
+                    outputs = self.model(sub_ids, **kwargs)
+                    logits = getattr(outputs, "logits", outputs)
 
-        log_probs = torch.log_softmax(shift_logits, dim=-1)
-        token_logprobs = torch.gather(
-            log_probs,
-            dim=-1,
-            index=shift_targets.unsqueeze(-1),
-        ).squeeze(-1)  # (B, L - 1)
+                    # Next-token prediction: logits at position t predict token at position t + 1
+                    shift_logits = logits[:, :-1, :].float()  # (1, L - 1, V)
+                    shift_targets = sub_ids[:, 1:]  # (1, L - 1)
+
+                    sub_logprobs = -torch.nn.functional.cross_entropy(
+                        shift_logits.reshape(-1, shift_logits.size(-1)),
+                        shift_targets.reshape(-1),
+                        reduction="none",
+                    ).reshape(1, -1)
+
+                    per_seq_logprobs.append(sub_logprobs.to(orig_device))
+                    del outputs, logits, shift_logits, shift_targets, sub_ids
+            finally:
+                if was_training and hasattr(self.model, "train"):
+                    self.model.train()
+
+        token_logprobs = torch.cat(per_seq_logprobs, dim=0)  # (B, L - 1)
 
         # Zero out prompt token positions if privileged prompt lengths are specified
         if privileged_prompt_lengths is not None:
@@ -274,6 +350,137 @@ class PrivilegedSchemaTeacher:
                 token_logprobs[i, :prompt_cutoff] = 0.0
 
         return token_logprobs
+
+    @torch.no_grad()
+    def compute_aligned_logprobs_for_messages(
+        self,
+        rollout_histories: list[list[dict[str, str]]],
+        student_padded_ids: torch.Tensor,
+        db_id: str | None = None,
+        db_path: str | Path | None = None,
+        schema_ddl: str | None = None,
+        privileged_schema: bool = False,
+        max_teacher_length: int = 2048,
+    ) -> torch.Tensor:
+        """Compute teacher token log-probabilities aligned 1-to-1 with student_padded_ids.
+
+        When ``privileged_schema=True`` and a database schema DDL is available, injects
+        the oracle DDL into the teacher's system turn via :meth:`prepare_privileged_prompt`,
+        scores the privileged trajectory, and aligns the suffix token log-probabilities back
+        to the exact token positions of ``student_padded_ids[:, 1:]``.
+
+        Args:
+            rollout_histories: List of ChatML message histories for each rollout in the batch.
+            student_padded_ids: Unprivileged student token IDs of shape (B, L_s).
+            db_id: Database identifier for DDL lookup.
+            db_path: Path to SQLite database file for DDL extraction.
+            schema_ddl: Optional pre-extracted DDL string.
+            privileged_schema: If True, inject full DDL schema into teacher system prompt.
+            max_teacher_length: Upper token limit for privileged teacher context.
+
+        Returns:
+            Aligned teacher token log-probabilities of shape (B, L_s - 1).
+        """
+        if not privileged_schema or self.tokenizer is None:
+            return self.compute_action_logprobs(input_ids=student_padded_ids)
+
+        raw_ddl = schema_ddl or self.extract_schema_ddl(db_id=db_id, db_path=db_path)
+        formatted_ddl = self.truncate_ddl_if_needed(raw_ddl)
+        if not formatted_ddl:
+            return self.compute_action_logprobs(input_ids=student_padded_ids)
+
+        b, student_len = student_padded_ids.shape
+        target_len = max(1, student_len - 1)
+        aligned_logprobs = torch.zeros(
+            (b, target_len),
+            dtype=torch.float32,
+            device=student_padded_ids.device,
+        )
+
+        for b_i, messages in enumerate(rollout_histories):
+            if not messages:
+                continue
+
+            # Identify unprivileged system turn vs suffix turns (user/assistant/tool)
+            has_system = messages[0].get("role") == "system"
+            if has_system:
+                sys_block = f"<|im_start|>system\n{messages[0]['content']}<|im_end|>\n"
+                suffix_msgs = messages[1:]
+            else:
+                sys_block = "<|im_start|>system\nYou are a database agent.<|im_end|>\n"
+                suffix_msgs = messages
+
+            priv_sys_block = self.prepare_privileged_prompt(
+                base_prompt=sys_block,
+                db_id=db_id,
+                schema_ddl=formatted_ddl,
+                db_path=db_path,
+            )
+
+            stu_sys_ids = (
+                self.tokenizer.encode(sys_block, add_special_tokens=False) if has_system else []
+            )
+            tea_sys_ids = self.tokenizer.encode(priv_sys_block, add_special_tokens=False)
+
+            suffix_ids: list[int] = []
+            for msg in suffix_msgs:
+                turn_text = f"<|im_start|>{msg['role']}\n{msg['content']}<|im_end|>\n"
+                suffix_ids.extend(self.tokenizer.encode(turn_text, add_special_tokens=False))
+
+            p = len(stu_sys_ids)
+            q = len(tea_sys_ids)
+
+            # Determine how many suffix tokens survived truncation in student_padded_ids
+            k_student = max(0, min(len(suffix_ids), student_len - p))
+            if k_student == 0 or q == 0:
+                # Fallback to direct unprivileged scoring if system prompt exceeded student budget
+                aligned_logprobs[b_i : b_i + 1] = self.compute_action_logprobs(
+                    input_ids=student_padded_ids[b_i : b_i + 1]
+                )
+                continue
+
+            # Keep teacher total sequence within max_teacher_length (prefer preserving suffix tokens)
+            max_ctx = min(max_teacher_length, self.max_context_length)
+            if q + k_student > max_ctx:
+                allowed_q = max(1, max_ctx - k_student)
+                if allowed_q < q:
+                    tea_sys_ids = tea_sys_ids[:allowed_q]
+                    q = len(tea_sys_ids)
+                k_eff = min(k_student, max(0, max_ctx - q))
+            else:
+                k_eff = k_student
+
+            if k_eff <= 0:
+                aligned_logprobs[b_i : b_i + 1] = self.compute_action_logprobs(
+                    input_ids=student_padded_ids[b_i : b_i + 1]
+                )
+                continue
+
+            teacher_seq = torch.tensor(
+                [tea_sys_ids + suffix_ids[:k_eff]],
+                dtype=torch.long,
+                device=student_padded_ids.device,
+            )
+            teacher_lps = self.compute_action_logprobs(input_ids=teacher_seq)  # (1, q + k_eff - 1)
+
+            # Align target suffix token R_m:
+            # - In student_padded_ids[:, 1:], R_m is at index (p - 1 + m) when p >= 1
+            # - In teacher_lps, R_m is at index (q - 1 + m)
+            if p >= 1:
+                stu_start = p - 1
+                tea_start = q - 1
+                copy_len = min(k_eff, target_len - stu_start, teacher_lps.shape[1] - tea_start)
+                if copy_len > 0:
+                    aligned_logprobs[b_i, stu_start : stu_start + copy_len] = teacher_lps[
+                        0, tea_start : tea_start + copy_len
+                    ]
+            else:
+                # No system turn in student messages: R_1..R_{k-1} are at student indices 0..k-2
+                copy_len = min(k_eff - 1, target_len, teacher_lps.shape[1] - q)
+                if copy_len > 0:
+                    aligned_logprobs[b_i, :copy_len] = teacher_lps[0, q : q + copy_len]
+
+        return aligned_logprobs
 
     def is_weight_sharing_active(self, student_model: Any | None = None) -> bool:
         """Verify whether base weight sharing is active."""

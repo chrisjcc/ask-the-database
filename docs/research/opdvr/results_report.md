@@ -62,20 +62,49 @@ In enterprise settings with massive database catalogs, injecting full DDL into p
 
 ## 5. Deployment Guidelines & CLI Commands
 
-To replicate or run any of the 7 conditions on a single GPU terminal without Slurm:
+To replicate the full 7-condition experiment on a single GPU terminal without Slurm:
 ```bash
-# 1. Run SFT Baseline (C0)
-make train-c0-sft
+# ==============================================================================
+# STAGE 1: Training (C0 SFT Baseline + C1–C6 RLVR / OPDVR / GRPD Conditions)
+# ==============================================================================
+export CUDA_VISIBLE_DEVICES=1
 
-# 2. Run Pure RLVR GRPO (C1)
-make train-c1-grpo
+# C0: Harness-Zero SFT Baseline (skip if models/sft/c0_harness_zero already exists)
+make train-c0-sft 2>&1 | tee train_c0_sft.log
 
-# 3. Run Full GRPD (C4 - Proposed Target)
-make train-c4-grpd
+# C1: Pure RLVR (GRPO)
+make train-c1-grpo 2>&1 | tee train_c1_grpo.log
 
-# 4. Run Privileged Teacher GRPD (C6)
-make train-c6-priv-grpd
+# C2: Vanilla OPD + GRPO (Un-gated Distillation)
+make train-c2-opd 2>&1 | tee train_c2_opd.log
 
-# 5. Run Full 7-Condition Comparative Evaluation
+# C3: Binary OPDVR (Binary Outcome ReLU-Gated Distillation)
+make train-c3-opdvr 2>&1 | tee train_c3_opdvr.log
+
+# C4: Full GRPD (Proposed — Group-Advantage Sign-Aligned ReLU Gate)
+make train-c4-grpd 2>&1 | tee train_c4_grpd.log
+
+# C5: Inverted GRPD (Negative Control Ablation — Inverted ReLU Gate)
+make train-c5-inv-grpd 2>&1 | tee train_c5_inv_grpd.log
+
+# C6: Privileged Schema GRPD (Full Oracle DDL Injected into Teacher)
+make train-c6-priv-grpd 2>&1 | tee train_c6_priv_grpd.log
+
+# ==============================================================================
+# STAGE 2: Spider 1.0 Dev Evaluation (1,034 Queries)
+# ==============================================================================
+make evaluate ARGS="evaluation.model_path=models/sft/c0_harness_zero evaluation.summary_file=results/eval_c0.json"
+make evaluate ARGS="evaluation.model_path=models/rlvr/c1_pure_grpo evaluation.summary_file=results/eval_c1.json"
+make evaluate ARGS="evaluation.model_path=models/rlvr/c2_vanilla_opd evaluation.summary_file=results/eval_c2.json"
+make evaluate ARGS="evaluation.model_path=models/rlvr/c3_binary_opdvr evaluation.summary_file=results/eval_c3.json"
+make evaluate ARGS="evaluation.model_path=models/rlvr/c4_grpd evaluation.summary_file=results/eval_c4.json"
+make evaluate ARGS="evaluation.model_path=models/rlvr/c5_inv_grpd evaluation.summary_file=results/eval_c5.json"
+make evaluate ARGS="evaluation.model_path=models/rlvr/c6_priv_grpd evaluation.summary_file=results/eval_c6.json"
+
+# ==============================================================================
+# STAGE 3: Comparative Adjudication, Paper Build, & Sanity Gate
+# ==============================================================================
 make compare-opdvr
+make compile-paper
+make smoke-eval
 ```

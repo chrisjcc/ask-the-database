@@ -258,3 +258,134 @@ class TestPrivilegedSchemaTeacher:
         ddl = teacher.extract_schema_ddl(db_path=db_path)
         assert "CREATE TABLE products" in ddl
         assert "CREATE TABLE orders" in ddl
+
+    def test_compute_aligned_logprobs_for_messages_privileged_vs_unprivileged(
+        self, tmp_path: Path
+    ) -> None:
+        """Verify privileged DDL injection aligns suffix token logprobs to student length."""
+        import sqlite3
+
+        from ask_the_database.training.action_masking import ActionMaskGenerator
+
+        db_path = tmp_path / "shop.sqlite"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("CREATE TABLE items (id INT PRIMARY KEY, title TEXT, cost REAL);")
+        conn.close()
+
+        class ContextAwareLM(nn.Module):
+            """Tiny causal LM whose logits depend on prefix context via cumulative mean."""
+
+            def __init__(self, vocab_size: int = 1000, hidden_dim: int = 16) -> None:
+                super().__init__()
+                self.embed = nn.Embedding(vocab_size, hidden_dim)
+                self.head = nn.Linear(hidden_dim, vocab_size)
+
+            def forward(
+                self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None
+            ) -> Any:
+                emb = self.embed(input_ids)
+                # Cumulative sum ensures prefix DDL changes downstream suffix logits
+                ctx = torch.cumsum(emb, dim=1) / torch.arange(
+                    1, emb.shape[1] + 1, device=emb.device, dtype=emb.dtype
+                ).view(1, -1, 1)
+                logits = self.head(ctx)
+
+                class Output:
+                    pass
+
+                out = Output()
+                out.logits = logits  # type: ignore[attr-defined]
+                return out
+
+        tokenizer = DummyTokenizer()
+        model = ContextAwareLM()
+        model.train()
+        teacher = PrivilegedSchemaTeacher(model=model, tokenizer=tokenizer, is_shared_base=True)
+
+        messages = [
+            {"role": "system", "content": "You are a database agent."},
+            {"role": "user", "content": "Database: shop\nQuestion: list item titles"},
+            {
+                "role": "assistant",
+                "content": "<final_answer>SELECT title FROM items;</final_answer>",
+            },
+        ]
+        mask_gen = ActionMaskGenerator(tokenizer=tokenizer)
+        student_ids, action_mask = mask_gen.generate_from_messages(messages)
+
+        unpriv_lps = teacher.compute_aligned_logprobs_for_messages(
+            rollout_histories=[messages],
+            student_padded_ids=student_ids,
+            db_id="shop",
+            db_path=db_path,
+            privileged_schema=False,
+        )
+        priv_lps = teacher.compute_aligned_logprobs_for_messages(
+            rollout_histories=[messages],
+            student_padded_ids=student_ids,
+            db_id="shop",
+            db_path=db_path,
+            privileged_schema=True,
+        )
+
+        # Model training mode must be restored after eval() teacher pass
+        assert model.training is True
+        assert unpriv_lps.shape == (1, student_ids.shape[1] - 1)
+        assert priv_lps.shape == (1, student_ids.shape[1] - 1)
+
+        assistant_positions = action_mask[:, 1:].bool()
+        assert assistant_positions.any()
+        assert torch.all(priv_lps[assistant_positions] <= 0.0)
+        # Privileged DDL context must produce strictly distinct teacher log-probabilities on action tokens
+        assert not torch.allclose(priv_lps[assistant_positions], unpriv_lps[assistant_positions])
+
+    def test_dual_adapter_reference_teacher_switching(self) -> None:
+        """Verify Dual-Adapter Reference Teacher activates teacher_sft and restores default with grad flags intact."""
+
+        class DualAdapterDummyLM(nn.Module):
+            def __init__(self, vocab_size: int = 32, hidden_dim: int = 8) -> None:
+                super().__init__()
+                self.embed = nn.Embedding(vocab_size, hidden_dim)
+                self.base_head = nn.Linear(hidden_dim, vocab_size, bias=False)
+                self.lora_default = nn.Linear(hidden_dim, vocab_size, bias=False)
+                self.lora_teacher_sft = nn.Linear(hidden_dim, vocab_size, bias=False)
+                self.active_adapter = "default"
+                self.seen_adapters: list[str] = []
+                # Freeze teacher_sft, keep default trainable
+                self.lora_default.weight.requires_grad = True
+                self.lora_teacher_sft.weight.requires_grad = False
+
+            def set_adapter(self, adapter_name: str) -> None:
+                self.active_adapter = adapter_name
+
+            def forward(
+                self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None
+            ) -> Any:
+                self.seen_adapters.append(self.active_adapter)
+                h = self.embed(input_ids)
+                if self.active_adapter == "teacher_sft":
+                    logits = self.base_head(h) + self.lora_teacher_sft(h)
+                else:
+                    logits = self.base_head(h) + self.lora_default(h)
+
+                class Output:
+                    pass
+
+                out = Output()
+                out.logits = logits  # type: ignore[attr-defined]
+                return out
+
+        model = DualAdapterDummyLM()
+        teacher = PrivilegedSchemaTeacher(
+            model=model,
+            is_shared_base=True,
+            teacher_adapter_name="teacher_sft",
+        )
+        input_ids = torch.tensor([[1, 2, 3, 4]], dtype=torch.long)
+
+        lps = teacher.compute_action_logprobs(input_ids)
+        assert lps.shape == (1, 3)
+        assert model.seen_adapters == ["teacher_sft"]
+        assert model.active_adapter == "default"
+        assert model.lora_default.weight.requires_grad is True
+        assert model.lora_teacher_sft.weight.requires_grad is False

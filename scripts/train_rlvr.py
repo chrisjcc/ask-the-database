@@ -208,11 +208,40 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
             }
         ]
 
-    # Initialize agent policy pipeline
-    model_path = getattr(training_cfg, "model_path", None)
-    if not model_path or not Path(str(model_path)).exists():
-        model_name = getattr(getattr(cfg, "model", {}), "name", "Qwen/Qwen2.5-Coder-1.5B-Instruct")
-        model_path = model_name
+    # Initialize agent policy pipeline with explicit SFT checkpoint fallback resolution
+    def _is_valid_checkpoint_dir(path_candidate: Path) -> bool:
+        return path_candidate.is_dir() and (
+            (path_candidate / "adapter_config.json").exists()
+            or (path_candidate / "config.json").exists()
+        )
+
+    raw_model_path = getattr(training_cfg, "model_path", None)
+    model_path: str | None = None
+    if raw_model_path and _is_valid_checkpoint_dir(Path(str(raw_model_path))):
+        model_path = str(raw_model_path)
+    else:
+        for candidate_sft in [
+            Path("models/sft/c0_harness_zero"),
+            Path("models/sft/harness_zero"),
+            Path("models/sft/final"),
+        ]:
+            if _is_valid_checkpoint_dir(candidate_sft):
+                logger.info(
+                    "Configured model_path '%s' not found; resolved local SFT checkpoint '%s'.",
+                    raw_model_path,
+                    candidate_sft,
+                )
+                model_path = str(candidate_sft)
+                break
+
+    if not model_path:
+        model_name = getattr(getattr(cfg, "model", {}), "name", "Qwen/Qwen2.5-Coder-7B-Instruct")
+        logger.warning(
+            "No local SFT checkpoint found (configured='%s'). Falling back to raw base model '%s'.",
+            raw_model_path,
+            model_name,
+        )
+        model_path = str(model_name)
 
     if torch.cuda.is_available():
         gpu_id = torch.cuda.current_device()
@@ -242,13 +271,14 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
         max_turns=int(training_cfg.get("max_turns", 5)),
     )
 
-    # Attach trainable PEFT LoRA adapter to agent policy if model is loaded and not already a PeftModel
+    # Attach or unfreeze trainable PEFT LoRA adapter on agent policy
     optimizer = None
     lora_cfg = getattr(training_cfg, "lora", None)
     lora_enabled = True
     if lora_cfg is not None:
         lora_enabled = bool(getattr(lora_cfg, "enabled", True))
 
+    teacher_adapter_name: str | None = None
     if pipeline.model is not None and lora_enabled:
         try:
             from peft import LoraConfig, PeftModel, TaskType, get_peft_model
@@ -280,18 +310,61 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                     lora_r,
                     lora_alpha,
                 )
-                if hasattr(pipeline.model, "gradient_checkpointing_enable"):
-                    with contextlib.suppress(Exception):
-                        pipeline.model.gradient_checkpointing_enable()
-                        if hasattr(pipeline.model, "enable_input_require_grads"):
-                            pipeline.model.enable_input_require_grads()
-                        logger.info(
-                            "Enabled gradient checkpointing for policy model to minimize VRAM."
+            else:
+                # Dual-Adapter Reference Teacher: host a frozen SFT reference adapter ("teacher_sft")
+                # alongside the trainable RLVR policy adapter ("default") on the shared base model
+                # (~100 MB overhead), preserving SFT tool-use alignment during distillation.
+                sft_adapter_dir = Path(str(model_path))
+                if (
+                    adapter.grpo_config.distillation_enabled
+                    and adapter.grpo_config.share_base_model
+                    and hasattr(pipeline.model, "load_adapter")
+                    and (sft_adapter_dir / "adapter_config.json").exists()
+                ):
+                    try:
+                        pipeline.model.load_adapter(
+                            str(sft_adapter_dir),
+                            adapter_name="teacher_sft",
+                            is_trainable=False,
                         )
-                if hasattr(pipeline.model, "config"):
-                    pipeline.model.config.use_cache = False
+                        if hasattr(pipeline.model, "set_adapter"):
+                            pipeline.model.set_adapter("default")
+                        teacher_adapter_name = "teacher_sft"
+                        logger.info(
+                            "Loaded frozen SFT reference adapter 'teacher_sft' from %s on shared base model.",
+                            sft_adapter_dir,
+                        )
+                    except Exception as ref_err:
+                        logger.warning(
+                            "Could not load frozen SFT reference adapter 'teacher_sft': %s. Falling back to disable_adapter().",
+                            ref_err,
+                        )
 
-            lr = float(training_cfg.get("learning_rate", 5.0e-6))
+                # PeftModel.from_pretrained defaults to is_trainable=False; unfreeze student LoRA only
+                unfrozen_count = 0
+                for param_name, param in pipeline.model.named_parameters():
+                    if "lora_" in param_name:
+                        is_teacher_param = (
+                            teacher_adapter_name is not None and teacher_adapter_name in param_name
+                        )
+                        param.requires_grad = not is_teacher_param
+                        if not is_teacher_param:
+                            unfrozen_count += 1
+                logger.info(
+                    "Unfroze %d student LoRA parameter tensors on loaded PEFT SFT checkpoint for RLVR fine-tuning.",
+                    unfrozen_count,
+                )
+
+            if hasattr(pipeline.model, "gradient_checkpointing_enable"):
+                with contextlib.suppress(Exception):
+                    pipeline.model.gradient_checkpointing_enable()
+                    if hasattr(pipeline.model, "enable_input_require_grads"):
+                        pipeline.model.enable_input_require_grads()
+                    logger.info("Enabled gradient checkpointing for policy model to minimize VRAM.")
+            if hasattr(pipeline.model, "config"):
+                pipeline.model.config.use_cache = False
+
+            lr = float(training_cfg.get("learning_rate", 1.0e-5))
             trainable_params = [p for p in pipeline.model.parameters() if p.requires_grad]
             if trainable_params:
                 optimizer = torch.optim.AdamW(trainable_params, lr=lr, weight_decay=0.01)
@@ -300,14 +373,22 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                     len(trainable_params),
                     lr,
                 )
+            else:
+                logger.warning(
+                    "No trainable parameters found on policy model! Optimizer disabled — LoRA weights will NOT update."
+                )
         except Exception as peft_err:
             logger.warning(
-                "Could not attach PEFT LoRA adapter: %s. Continuing in diagnostic mode.",
+                "Could not attach/unfreeze PEFT LoRA adapter: %s. Continuing in diagnostic mode.",
                 peft_err,
             )
 
     if adapter.grpo_config.distillation_enabled:
-        adapter.initialize_teacher(model=pipeline.model, tokenizer=pipeline.tokenizer)
+        adapter.initialize_teacher(
+            model=pipeline.model,
+            tokenizer=pipeline.tokenizer,
+            teacher_adapter_name=teacher_adapter_name,
+        )
 
     from ask_the_database.training.action_masking import ActionMaskGenerator
 
@@ -432,12 +513,17 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
 
                 batch_action_mask = padded_mask
 
-                if adapter.teacher is not None and pipeline.model is not None:
-                    batch_teacher_logps = adapter.teacher.compute_action_logprobs(
-                        input_ids=padded_ids,
+                teacher = getattr(adapter, "teacher", None)
+                if teacher is not None and pipeline.model is not None:
+                    batch_teacher_logps = teacher.compute_aligned_logprobs_for_messages(
+                        rollout_histories=rollout_histories,
+                        student_padded_ids=padded_ids,
+                        db_id=instance.get("db_id"),
+                        db_path=instance.get("db_path"),
+                        privileged_schema=adapter.grpo_config.privileged_schema,
                     )
             except Exception as exc:
-                logger.debug("Failed to compute dynamic action masks / teacher logps: %s", exc)
+                logger.warning("Failed to compute dynamic action masks / teacher logps: %s", exc)
 
         step_metrics = adapter.train_step(
             batch,
@@ -456,7 +542,10 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                 means = r_grouped.mean(dim=-1, keepdim=True)
                 stds = r_grouped.std(dim=-1, keepdim=True, unbiased=False)
 
-                grpo_cfg = adapter.grpo_training_config
+                grpo_cfg = adapter.grpo_config
+                algo = grpo_cfg.algorithm.lower()
+                is_dist_algo = algo in ("opd", "opdvr", "grpd")
+
                 if grpo_cfg.enable_dynamic_sampling:
                     valid_groups = stds.squeeze(-1) > grpo_cfg.min_reward_std
                 else:
@@ -465,6 +554,13 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                 norm_adv = (r_grouped - means) / (stds + 1e-8)
                 norm_adv = norm_adv * valid_groups.unsqueeze(-1).float()
                 adv_flat = norm_adv.view(-1)
+
+                # Binary outcome signal (+1 / -1) for Binary OPDVR (C3) and zero-variance plateau escape (H2)
+                binary_outcomes = torch.where(
+                    rewards_tensor > 0.0,
+                    torch.ones_like(rewards_tensor),
+                    -torch.ones_like(rewards_tensor),
+                )
 
                 comp_mask = (
                     padded_mask[:, 1:].to(device)
@@ -477,14 +573,29 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                     else comp_mask
                 )
                 eff_mask = comp_mask * act_mask
-                group_mask = valid_groups.repeat_interleave(num_rollouts).float().to(device)
+
+                # Distillation methods remain active on zero-variance plateaus using outcome-sign gating (H2)
+                if is_dist_algo:
+                    active_groups = torch.ones(num_groups, dtype=torch.bool, device=device)
+                else:
+                    active_groups = valid_groups
+
+                group_mask = active_groups.repeat_interleave(num_rollouts).float().to(device)
                 token_active_mask = eff_mask * group_mask.unsqueeze(-1)
                 effective_tokens = float(token_active_mask.sum().item())
 
-                if effective_tokens > 0 and valid_groups.any():
+                step_metrics["effective_tokens"] = int(effective_tokens)
+                step_metrics["filtered_groups_ratio"] = float(
+                    1.0 - valid_groups.float().mean().item()
+                )
+
+                if effective_tokens > 0 and active_groups.any():
                     optimizer.zero_grad(set_to_none=True)
                     total_policy_loss = 0.0
-                    algo = grpo_cfg.algorithm.lower()
+                    distill_r_zero_sum = 0.0
+                    distill_t1_sum = 0.0
+                    distill_t2_sum = 0.0
+                    distill_seq_count = 0
 
                     for b_i in range(len(ids_list)):
                         sub_mask = token_active_mask[b_i : b_i + 1]
@@ -494,7 +605,7 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                         sub_ids = padded_ids[b_i : b_i + 1].to(device)
                         sub_targets = sub_ids[:, 1:]
                         sub_out = pipeline.model(input_ids=sub_ids)
-                        sub_logits = sub_out.logits[:, :-1, :]
+                        sub_logits = sub_out.logits[:, :-1, :].float()
 
                         # Memory-fused token log probabilities: -cross_entropy computes log P(target) directly
                         sub_tok_logps = -torch.nn.functional.cross_entropy(
@@ -506,9 +617,14 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                         del sub_out, sub_logits
 
                         sub_adv = adv_flat[b_i]
+                        sub_bin_r = binary_outcomes[b_i]
 
-                        if algo in ("opd", "opdvr", "grpd"):
-                            from ask_the_database.training.losses import compute_grpd_token_rewards
+                        if is_dist_algo:
+                            from ask_the_database.training.losses import (
+                                compute_conflict_diagnostics,
+                                compute_grpd_token_rewards,
+                                compute_opdvr_token_rewards,
+                            )
 
                             gating_mode = grpo_cfg.gating_mode
                             if algo == "opd":
@@ -531,14 +647,80 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                             else:
                                 sub_t = sub_tok_logps.detach()
 
-                            token_rewards = compute_grpd_token_rewards(
-                                student_logprobs=sub_tok_logps.detach(),
-                                teacher_logprobs=sub_t,
-                                advantages=sub_adv.unsqueeze(0).unsqueeze(-1),
-                                gating_mode=gating_mode,
-                                eps=grpo_cfg.distillation_eps,
-                            )
-                            token_loss = -token_rewards * sub_tok_logps
+                            # Symmetric log-ratio clamp bounds outlier vocabulary token spikes while
+                            # preserving exact sign-aligned ReLU gating semantics (Proposition C.1)
+                            clip_val = float(grpo_cfg.distillation_log_ratio_clip)
+                            if clip_val > 0.0:
+                                clamped_ratio = torch.clamp(
+                                    sub_t - sub_tok_logps.detach(),
+                                    min=-clip_val,
+                                    max=clip_val,
+                                )
+                                eff_teacher_logps = sub_tok_logps.detach() + clamped_ratio
+                            else:
+                                eff_teacher_logps = sub_t
+
+                            # Choose per-condition gating signal:
+                            # - C3 (opdvr): binary outcome reward in {-1, +1}
+                            # - C4/C5/C6 (grpd): group advantage A_hat, falling back to binary outcome on zero-variance stalls
+                            if algo == "opdvr":
+                                gate_signal = sub_bin_r.unsqueeze(0).unsqueeze(-1)
+                                token_rewards = compute_opdvr_token_rewards(
+                                    student_logprobs=sub_tok_logps.detach(),
+                                    teacher_logprobs=eff_teacher_logps,
+                                    rewards=gate_signal,
+                                    gating_mode=gating_mode,
+                                    eps=grpo_cfg.distillation_eps,
+                                )
+                            else:
+                                is_zero_var_group = not bool(valid_groups[b_i // num_rollouts])
+                                eff_adv = sub_bin_r if is_zero_var_group else sub_adv
+                                gate_signal = eff_adv.unsqueeze(0).unsqueeze(-1)
+                                token_rewards = compute_grpd_token_rewards(
+                                    student_logprobs=sub_tok_logps.detach(),
+                                    teacher_logprobs=eff_teacher_logps,
+                                    advantages=gate_signal,
+                                    gating_mode=gating_mode,
+                                    eps=grpo_cfg.distillation_eps,
+                                )
+
+                            distill_weight = float(grpo_cfg.distillation_weight)
+                            distill_loss = -token_rewards * sub_tok_logps
+
+                            # Combine GRPO surrogate with scaled token-level distillation objective
+                            eps = grpo_cfg.epsilon
+                            ratio = torch.exp(sub_tok_logps - sub_tok_logps.detach())
+                            surr1 = ratio * sub_adv
+                            surr2 = torch.clamp(ratio, 1.0 - eps, 1.0 + eps) * sub_adv
+                            grpo_loss = -torch.min(surr1, surr2)
+
+                            if gating_mode == "inverse":
+                                log_diff_mag = (
+                                    ((eff_teacher_logps - sub_tok_logps.detach()).abs() * sub_mask)
+                                    .sum()
+                                    .item()
+                                )
+                                token_loss = (
+                                    distill_weight * distill_loss + 0.1 * grpo_loss
+                                    if log_diff_mag < 1e-6
+                                    else distill_weight * distill_loss
+                                )
+                            else:
+                                token_loss = grpo_loss + distill_weight * distill_loss
+
+                            with torch.no_grad():
+                                diag = compute_conflict_diagnostics(
+                                    student_logprobs=sub_tok_logps.detach(),
+                                    teacher_logprobs=sub_t,
+                                    advantages=gate_signal,
+                                    action_mask=sub_mask,
+                                    token_rewards=token_rewards,
+                                    eps=grpo_cfg.distillation_eps,
+                                )
+                                distill_r_zero_sum += float(diag.get("r_zero_ratio", 0.0))
+                                distill_t1_sum += float(diag.get("type1_conflict_ratio", 0.0))
+                                distill_t2_sum += float(diag.get("type2_conflict_ratio", 0.0))
+                                distill_seq_count += 1
                         elif algo == "dapo":
                             clip_low = grpo_cfg.dapo_clip_low
                             clip_high = grpo_cfg.dapo_clip_high
@@ -547,7 +729,7 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                             surr2 = torch.clamp(ratio, 1.0 - clip_low, 1.0 + clip_high) * sub_adv
                             token_loss = -torch.min(surr1, surr2)
                         else:
-                            # Standard GRPO
+                            # Standard GRPO (C1)
                             eps = grpo_cfg.epsilon
                             ratio = torch.exp(sub_tok_logps - sub_tok_logps.detach())
                             surr1 = ratio * sub_adv
@@ -555,7 +737,8 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                             token_loss = -torch.min(surr1, surr2)
 
                         seq_loss = (token_loss * sub_mask).sum() / float(effective_tokens)
-                        seq_loss.backward()
+                        if seq_loss.requires_grad:
+                            seq_loss.backward()
                         total_policy_loss += float(seq_loss.item())
 
                         del sub_ids, sub_targets, sub_tok_logps, token_loss, seq_loss, sub_mask
@@ -566,19 +749,19 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                     optimizer.step()
                     optimizer.zero_grad(set_to_none=True)
                     step_metrics["policy_loss"] = float(total_policy_loss)
-                    step_metrics["effective_tokens"] = int(effective_tokens)
-                    step_metrics["filtered_groups_ratio"] = float(
-                        1.0 - valid_groups.float().mean().item()
-                    )
                     step_metrics["telemetry/grad_norm"] = float(
                         grad_norm.item() if hasattr(grad_norm, "item") else grad_norm
                     )
+                    if distill_seq_count > 0:
+                        step_metrics["r_zero_ratio"] = distill_r_zero_sum / distill_seq_count
+                        step_metrics["type1_conflict_ratio"] = distill_t1_sum / distill_seq_count
+                        step_metrics["type2_conflict_ratio"] = distill_t2_sum / distill_seq_count
 
                 del rewards_tensor, comp_mask, act_mask, eff_mask, group_mask, token_active_mask
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
             except Exception as opt_exc:
-                logger.debug("Policy optimizer step skipped or failed: %s", opt_exc)
+                logger.warning("Policy optimizer step skipped or failed: %s", opt_exc)
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
 
@@ -674,7 +857,15 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                     )
                     save_full_model = bool(training_cfg.get("save_full_model", False))
                     if is_peft or save_full_model:
-                        pipeline.model.save_pretrained(out_path)
+                        if teacher_adapter_name is not None:
+                            try:
+                                pipeline.model.save_pretrained(
+                                    out_path, selected_adapters=["default"]
+                                )
+                            except TypeError:
+                                pipeline.model.save_pretrained(out_path)
+                        else:
+                            pipeline.model.save_pretrained(out_path)
                     else:
                         logger.info(
                             "Base model is not a PEFT adapter; preserving base checkpoint reference in rlvr_policy_config.json without duplicating 15GB weights to %s.",

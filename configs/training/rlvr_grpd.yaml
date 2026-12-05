@@ -7,11 +7,11 @@
 algorithm: "grpd"  # Options: "grpo", "dapo", "gspo", "opd", "opdvr", "grpd"
 
 # --- Global & Checkpoint Paths ---
-model_path: "models/sft/final"
+model_path: "models/sft/c0_harness_zero"
 output_dir: "models/rlvr/grpd_final"
 
 # --- Training & Optimization Hyperparameters ---
-learning_rate: 5.0e-6
+learning_rate: 1.0e-5
 per_device_train_batch_size: 1
 gradient_accumulation_steps: 4
 num_train_epochs: 3
@@ -20,7 +20,7 @@ warmup_ratio: 0.1
 beta: 0.04
 bf16: false
 fp16: false
-max_steps: -1
+max_steps: 250
 
 # --- Interactive Rollouts & Environment ---
 num_rollouts_per_prompt: 4
@@ -36,9 +36,11 @@ recovery_bonus: 0.3
 distillation:
   enabled: true
   teacher_model_name_or_path: "Qwen/Qwen2.5-Coder-7B-Instruct"
-  share_base_model: true  # Share base weights with student LoRA to consume zero duplicate VRAM
-  privileged_schema: true # Inject complete oracle DDL schema into teacher context
-  gating_mode: "relu"     # Options: "none" (vanilla OPD), "relu" (OPDVR/GRPD), "inverse"
+  share_base_model: true   # Dual-adapter shared base: frozen "teacher_sft" + trainable "default" (~100 MB overhead)
+  privileged_schema: false # Enabled explicitly for Condition C6 (train-c6-priv-grpd)
+  gating_mode: "relu"      # Options: "none" (vanilla OPD), "relu" (OPDVR/GRPD), "inverse"
+  weight: 0.2              # Relative weight scaling token-level distillation alongside GRPO surrogate
+  log_ratio_clip: 2.0      # Symmetric clamp on (log pi_T - log pi_theta) to prevent outlier token spikes
   eps: 1.0e-8
   max_ddl_tokens: 2500
 
