@@ -56,6 +56,8 @@ class GRPOTrainingConfig:
     privileged_schema: bool = True
     gating_mode: Literal["none", "relu", "inverse"] = "relu"
     distillation_eps: float = 1e-8
+    distillation_weight: float = 0.2
+    distillation_log_ratio_clip: float = 2.0
     max_ddl_tokens: int = 2500
     extra_kwargs: dict[str, Any] = field(default_factory=dict)
 
@@ -130,6 +132,8 @@ class GRPOTrainingConfig:
             privileged_schema=bool(dist_cfg.get("privileged_schema", True)),
             gating_mode=gating_mode_val,  # type: ignore[arg-type]
             distillation_eps=float(dist_cfg.get("eps", 1e-8)),
+            distillation_weight=float(dist_cfg.get("weight", 0.2)),
+            distillation_log_ratio_clip=float(dist_cfg.get("log_ratio_clip", 2.0)),
             max_ddl_tokens=int(dist_cfg.get("max_ddl_tokens", 2500)),
         )
 
@@ -699,7 +703,12 @@ class TRLGRPOAdapter(BaseRLAdapter):
         )
         return metrics
 
-    def initialize_teacher(self, model: Any | None = None, tokenizer: Any | None = None) -> None:
+    def initialize_teacher(
+        self,
+        model: Any | None = None,
+        tokenizer: Any | None = None,
+        teacher_adapter_name: str | None = None,
+    ) -> None:
         """Initialize PrivilegedSchemaTeacher if distillation is enabled."""
         if self.grpo_config.distillation_enabled:
             from ask_the_database.training.privileged_teacher import PrivilegedSchemaTeacher
@@ -709,12 +718,15 @@ class TRLGRPOAdapter(BaseRLAdapter):
                 tokenizer=tokenizer,
                 is_shared_base=self.grpo_config.share_base_model,
                 max_ddl_tokens=self.grpo_config.max_ddl_tokens,
+                teacher_adapter_name=teacher_adapter_name,
             )
             logger.info(
-                "Initialized PrivilegedSchemaTeacher for %s (gating=%s, shared_base=%s)",
+                "Initialized PrivilegedSchemaTeacher for %s (gating=%s, shared_base=%s, teacher_adapter=%s, privileged_schema=%s)",
                 self.grpo_config.algorithm.upper(),
                 self.grpo_config.gating_mode,
                 self.grpo_config.share_base_model,
+                teacher_adapter_name or "disable_adapter",
+                self.grpo_config.privileged_schema,
             )
 
     def save_checkpoint(self, output_dir: str) -> None:
@@ -732,6 +744,8 @@ class TRLGRPOAdapter(BaseRLAdapter):
             "gating_mode": self.grpo_config.gating_mode,
             "share_base_model": self.grpo_config.share_base_model,
             "privileged_schema": self.grpo_config.privileged_schema,
+            "distillation_weight": self.grpo_config.distillation_weight,
+            "distillation_log_ratio_clip": self.grpo_config.distillation_log_ratio_clip,
         }
         import json
 

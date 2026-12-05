@@ -37,6 +37,7 @@ class PrivilegedSchemaTeacher:
         max_context_length: int = 4096,
         max_ddl_tokens: int = 2500,
         databases_dir: str | Path | None = None,
+        teacher_adapter_name: str | None = None,
     ) -> None:
         """Initialize the Privileged Schema Teacher.
 
@@ -44,10 +45,14 @@ class PrivilegedSchemaTeacher:
             model: PyTorch model or Hugging Face PreTrainedModel.
             tokenizer: Optional tokenizer for token length calculations and prompt formatting.
             is_shared_base: If True, indicates the teacher shares the base model with the student
-                and must disable LoRA adapters during forward passes.
+                and switches to a frozen reference adapter or disables LoRA adapters during forward passes.
             max_context_length: Maximum total context tokens supported by the teacher.
             max_ddl_tokens: Maximum token budget allocated to the injected DDL schema.
             databases_dir: Optional root directory containing SQLite database files.
+            teacher_adapter_name: Optional PEFT adapter name (e.g. ``"teacher_sft"``) hosting a
+                frozen SFT reference policy on the shared base model. When provided, teacher scoring
+                activates this reference adapter instead of stripping LoRA weights down to the raw
+                pre-SFT base model.
         """
         self.model = model
         self.tokenizer = tokenizer
@@ -55,15 +60,45 @@ class PrivilegedSchemaTeacher:
         self.max_context_length = max_context_length
         self.max_ddl_tokens = max_ddl_tokens
         self.databases_dir = Path(databases_dir) if databases_dir else None
+        self.teacher_adapter_name = teacher_adapter_name
 
     @contextmanager
     def disable_adapter_context(self) -> Generator[None, None, None]:
-        """Context manager to disable LoRA/PEFT adapters during teacher forward scoring."""
+        """Context manager activating the frozen reference teacher on the shared base model.
+
+        When ``teacher_adapter_name`` is configured (Dual-Adapter Reference Teacher architecture),
+        temporarily activates the frozen SFT reference adapter (e.g. ``"teacher_sft"``) and
+        restores the student's trainable adapter (e.g. ``"default"``) on exit. Otherwise falls
+        back to disabling LoRA adapters via ``model.disable_adapter()``.
+        """
         if not self.is_shared_base:
             yield
             return
 
-        # 1. Standard Hugging Face PEFT model interface
+        # 0. Dual-Adapter Reference Teacher: switch to frozen SFT reference adapter on shared base
+        if (
+            self.teacher_adapter_name
+            and hasattr(self.model, "set_adapter")
+            and callable(self.model.set_adapter)
+        ):
+            raw_active = getattr(self.model, "active_adapter", "default")
+            prev_adapter = (
+                raw_active[0]
+                if isinstance(raw_active, list | tuple) and raw_active
+                else (str(raw_active) if raw_active else "default")
+            )
+            self.model.set_adapter(self.teacher_adapter_name)
+            try:
+                yield
+            finally:
+                self.model.set_adapter(prev_adapter)
+                if hasattr(self.model, "named_parameters"):
+                    for p_name, p in self.model.named_parameters():
+                        if "lora_" in p_name:
+                            p.requires_grad = self.teacher_adapter_name not in p_name
+            return
+
+        # 1. Standard Hugging Face PEFT model interface (when base model is already SFT-merged)
         if hasattr(self.model, "disable_adapter") and callable(self.model.disable_adapter):
             with self.model.disable_adapter():
                 yield

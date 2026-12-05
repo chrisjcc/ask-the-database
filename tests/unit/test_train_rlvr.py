@@ -149,6 +149,8 @@ def test_grpo_training_config_reads_nested_training_distillation() -> None:
                     "gating_mode": "relu",
                     "privileged_schema": True,
                     "share_base_model": True,
+                    "weight": 0.25,
+                    "log_ratio_clip": 2.5,
                 },
             }
         }
@@ -157,6 +159,8 @@ def test_grpo_training_config_reads_nested_training_distillation() -> None:
     assert parsed_c6.distillation_enabled is True
     assert parsed_c6.gating_mode == "relu"
     assert parsed_c6.privileged_schema is True
+    assert parsed_c6.distillation_weight == 0.25
+    assert parsed_c6.distillation_log_ratio_clip == 2.5
 
 
 @pytest.mark.parametrize(

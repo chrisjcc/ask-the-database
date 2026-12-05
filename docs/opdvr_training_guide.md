@@ -35,7 +35,11 @@ All multi-turn reinforcement learning and policy distillation methods in AskTheD
 
 ### Core Invariants of the Unified Engine:
 1. **Shared Forward-Pass Pipeline**: All algorithms (`grpo`, `dapo`, `gspo`, `opd`, `opdvr`, and `grpd`) execute through `scripts/train_rlvr.py` using [`TRLGRPOAdapter`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/src/ask_the_database/training/adapters/trl_grpo.py#L475) and [`compute_policy_loss`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/src/ask_the_database/training/adapters/trl_grpo.py#L203).
-2. **Zero Duplicate Parameter VRAM**: When running in shared base model mode (`share_base_model: true`), the [`PrivilegedSchemaTeacher`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/src/ask_the_database/training/privileged_teacher.py#L23) temporarily disables the student's PEFT/LoRA adapter during its forward pass (`model.disable_adapter()`). The teacher evaluates token log-probabilities using the student's base parameters, consuming **zero extra parameter memory**.
+2. **Dual-Adapter Reference Teacher Architecture (Zero Duplicate Base VRAM)**: When initializing RLVR from a PEFT LoRA SFT checkpoint (`models/sft/c0_harness_zero`) with `share_base_model: true`, the system hosts **two lightweight LoRA adapters on a single shared 7B base model** (~100 MB adapter overhead instead of duplicating 14 GB of base weights):
+   - **Trainable Student Adapter (`default`)**: Initialized from `models/sft/c0_harness_zero` and updated via RLVR / OPDVR / GRPD policy gradients.
+   - **Frozen SFT Reference Teacher Adapter (`teacher_sft`)**: A frozen copy of `models/sft/c0_harness_zero` activated exclusively inside [`PrivilegedSchemaTeacher`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/src/ask_the_database/training/privileged_teacher.py#L23) during `torch.no_grad()` teacher log-probability scoring (`model.set_adapter("teacher_sft")` $\to$ restore `"default"`). This guarantees that the reference teacher $\pi_T$ remains fully aligned with the SFT interactive tool-use protocol (`<tool>`, `<final_answer>`).
+   - **Condition C6 (Privileged Schema Teacher)**: Combines the frozen `teacher_sft` reference policy with full database Oracle DDL injected into the teacher's system prompt (`privileged_schema: true`), aligning token log-probabilities 1-to-1 with the unprivileged student's action tokens.
+   - **Merged-Base Fallback & Clean Checkpointing**: When starting from a full-weight merged SFT checkpoint rather than a PEFT adapter, the teacher falls back seamlessly to `model.disable_adapter()`. During checkpoint serialization, `save_pretrained(..., selected_adapters=["default"])` persists only the trained student adapter so downstream `make evaluate` pipelines load checkpoints transparently.
 3. **Strict Action Token Loss Masking**: The [`ActionMaskGenerator`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/src/ask_the_database/training/action_masking.py#L36) isolates student-generated actions:
    $$M_t = \begin{cases} 1.0, & \text{inside agent thought traces, tool calls, or final SQL answers} \\ 0.0, & \text{inside SQLite sandbox observations, schema dumps, or user prompts} \end{cases}$$
    Observation tokens receive strictly zero gradient updates, eliminating policy gradient leakage and reward hacking.
@@ -107,11 +111,12 @@ flowchart TD
 - **Configuration**: `algorithm: "grpd"`, `distillation.gating_mode: "relu"`.
 - **Formulation**:
   Given a group of $G$ rollouts per prompt with group-normalized relative advantage $\hat{A}_i = \frac{R_i - \mathrm{mean}(R)}{\mathrm{std}(R) + \epsilon}$:
-  $$r_{t,i}^{\text{GRPD}} = \hat{A}_i \cdot \mathrm{ReLU}\left( \mathrm{sign}(\hat{A}_i) \cdot \left(\log \pi_T(y_{t,i} \mid x, y_{<t,i}) - \log \pi_\theta(y_{t,i} \mid x, y_{<t,i})\right) \right)$$
-- **Policy Gradient Loss**:
-  $$\mathcal{L}_{\text{GRPD}}(\theta) = - \frac{1}{\sum_{i,t} M_{t,i}} \sum_{i=1}^G \sum_{t=1}^T M_{t,i} \cdot r_{t,i}^{\text{GRPD}} \cdot \log \pi_\theta(y_{t,i} \mid x, y_{<t,i})$$
-- **Behavior**: Dense token credit assignment scales with group-relative trajectory advantages. On queries where all candidates fail ($\mathrm{std}(R) = 0$), the GRPD token reward remains active via teacher guidance, eliminating cold-start exploration plateaus.
-- **Privileged Schema Teacher**: When `privileged_schema: true`, the teacher prompt is automatically augmented with the database's complete oracle DDL schema, transferring relational join priors to an unprivileged student.
+  $$r_{t,i}^{\text{GRPD}} = \hat{A}_i \cdot \mathrm{ReLU}\left( \mathrm{sign}(\hat{A}_i) \cdot \mathrm{clip}\left(\log \pi_T(y_{t,i} \mid x, y_{<t,i}) - \log \pi_\theta(y_{t,i} \mid x, y_{<t,i}),\, -c,\, +c\right) \right)$$
+- **Composite Policy Objective & Bounded Distillation Scaling**:
+  $$\mathcal{L}(\theta) = \mathcal{L}_{\text{GRPO}}(\theta) + \lambda_{\text{distill}} \cdot \mathcal{L}_{\text{GRPD}}(\theta)$$
+  with default symmetric log-ratio clip $c = 2.0$ (`distillation.log_ratio_clip: 2.0`) and relative distillation weight $\lambda_{\text{distill}} = 0.2$ (`distillation.weight: 0.2`). Bounding the log-ratio preserves exact ReLU sign alignment (Proposition C.1) while keeping token-level distillation gradients well-conditioned relative to group-normalized verifiable advantages.
+- **Behavior**: Dense token credit assignment scales with group-relative trajectory advantages. On queries where all candidates fail ($\mathrm{std}(R) = 0$), the GRPD token reward remains active via outcome-sign teacher guidance, eliminating cold-start exploration plateaus.
+- **Privileged Schema Teacher (Condition C6)**: When `privileged_schema: true`, the frozen `teacher_sft` reference adapter is evaluated with the database's complete oracle DDL schema prepended to its system prompt, transferring column and join priors to an unprivileged student operating via interactive tool calls.
 
 ---
 

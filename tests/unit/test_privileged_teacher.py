@@ -338,3 +338,54 @@ class TestPrivilegedSchemaTeacher:
         assert torch.all(priv_lps[assistant_positions] <= 0.0)
         # Privileged DDL context must produce strictly distinct teacher log-probabilities on action tokens
         assert not torch.allclose(priv_lps[assistant_positions], unpriv_lps[assistant_positions])
+
+    def test_dual_adapter_reference_teacher_switching(self) -> None:
+        """Verify Dual-Adapter Reference Teacher activates teacher_sft and restores default with grad flags intact."""
+
+        class DualAdapterDummyLM(nn.Module):
+            def __init__(self, vocab_size: int = 32, hidden_dim: int = 8) -> None:
+                super().__init__()
+                self.embed = nn.Embedding(vocab_size, hidden_dim)
+                self.base_head = nn.Linear(hidden_dim, vocab_size, bias=False)
+                self.lora_default = nn.Linear(hidden_dim, vocab_size, bias=False)
+                self.lora_teacher_sft = nn.Linear(hidden_dim, vocab_size, bias=False)
+                self.active_adapter = "default"
+                self.seen_adapters: list[str] = []
+                # Freeze teacher_sft, keep default trainable
+                self.lora_default.weight.requires_grad = True
+                self.lora_teacher_sft.weight.requires_grad = False
+
+            def set_adapter(self, adapter_name: str) -> None:
+                self.active_adapter = adapter_name
+
+            def forward(
+                self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None
+            ) -> Any:
+                self.seen_adapters.append(self.active_adapter)
+                h = self.embed(input_ids)
+                if self.active_adapter == "teacher_sft":
+                    logits = self.base_head(h) + self.lora_teacher_sft(h)
+                else:
+                    logits = self.base_head(h) + self.lora_default(h)
+
+                class Output:
+                    pass
+
+                out = Output()
+                out.logits = logits  # type: ignore[attr-defined]
+                return out
+
+        model = DualAdapterDummyLM()
+        teacher = PrivilegedSchemaTeacher(
+            model=model,
+            is_shared_base=True,
+            teacher_adapter_name="teacher_sft",
+        )
+        input_ids = torch.tensor([[1, 2, 3, 4]], dtype=torch.long)
+
+        lps = teacher.compute_action_logprobs(input_ids)
+        assert lps.shape == (1, 3)
+        assert model.seen_adapters == ["teacher_sft"]
+        assert model.active_adapter == "default"
+        assert model.lora_default.weight.requires_grad is True
+        assert model.lora_teacher_sft.weight.requires_grad is False
