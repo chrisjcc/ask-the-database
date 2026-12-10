@@ -317,3 +317,117 @@ def test_rlvr_live_training_updates_model_weights_for_all_conditions(
     # Verify LoRA weights actually updated during training!
     assert not torch.allclose(initial_lora, mini_model.lora_B.weight.detach())
     assert (out_dir / "adapter_model.safetensors").exists()
+
+
+def test_min_reward_std_filters_all_passing_turn_penalty_jitter() -> None:
+    """Verify min_reward_std=0.15 prevents negative advantage inversion on all-passing turn-penalty groups."""
+    import torch
+
+    from ask_the_database.training.adapters.trl_grpo import (
+        GRPOTrainingConfig,
+        compute_policy_loss,
+    )
+
+    cfg = GRPOTrainingConfig(algorithm="grpo", enable_dynamic_sampling=True, min_reward_std=0.15)
+    logps = torch.full((4, 6), -1.0, requires_grad=True)
+    mask = torch.ones((4, 6))
+
+    # Case 1: All 4 rollouts pass; variance is only from -0.05 step_penalty (std ~= 0.056 < 0.15)
+    all_pass_rewards = torch.tensor([0.85, 0.90, 0.95, 1.00])
+    telem_all_pass = compute_policy_loss(
+        per_token_logps=logps,
+        old_per_token_logps=logps.detach(),
+        completion_mask=mask,
+        rewards=all_pass_rewards,
+        group_size=4,
+        config=cfg,
+    )
+    assert telem_all_pass.filtered_groups_ratio == 1.0
+    assert telem_all_pass.active_groups == 0
+
+    # Case 2: Genuine pass-vs-fail group (std ~= 0.85 >> 0.15) remains active
+    mixed_rewards = torch.tensor([0.90, 0.90, -0.50, -1.00])
+    telem_mixed = compute_policy_loss(
+        per_token_logps=logps,
+        old_per_token_logps=logps.detach(),
+        completion_mask=mask,
+        rewards=mixed_rewards,
+        group_size=4,
+        config=cfg,
+    )
+    assert telem_mixed.filtered_groups_ratio == 0.0
+    assert telem_mixed.active_groups == 1
+
+
+def test_rlvr_deterministic_dataset_shuffling_mixes_databases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify run_rlvr_training deterministically shuffles grouped-by-db_id instances across steps."""
+    import json
+    import sqlite3
+
+    import scripts.train_rlvr as train_rlvr_mod
+
+    db_path = tmp_path / "mini.sqlite"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE items (id INT PRIMARY KEY);")
+    conn.close()
+
+    # Construct grouped-by-db_id train.jsonl (50 db_a, then 50 db_b, then 50 db_c)
+    processed_dir = tmp_path / "processed"
+    processed_dir.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for db_name in ("db_a", "db_b", "db_c"):
+        for i in range(50):
+            rows.append(
+                json.dumps(
+                    {
+                        "question": f"Count items {i}",
+                        "gold_sql": "SELECT COUNT(*) FROM items;",
+                        "db_id": db_name,
+                        "db_path": str(db_path),
+                    }
+                )
+            )
+    (processed_dir / "train.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+    seen_dbs: list[str] = []
+
+    class RecordingEnv(train_rlvr_mod.SkyRLSQLEnvironment):
+        def reset(self, instance: dict[str, object]) -> str:
+            seen_dbs.append(str(instance.get("db_id")))
+            return super().reset(instance)
+
+    class StubPipeline:
+        def __init__(self, *args, **kwargs) -> None:  # type: ignore[no-untyped-def]
+            self.model = None
+            self.tokenizer = None
+
+        def generate_step(self, *args, **kwargs) -> str:  # type: ignore[no-untyped-def]
+            return "<final_answer>SELECT COUNT(*) FROM items;</final_answer>"
+
+    monkeypatch.setattr(train_rlvr_mod, "SkyRLSQLEnvironment", RecordingEnv)
+    monkeypatch.setattr(train_rlvr_mod, "NL2SQLPipeline", StubPipeline)
+
+    cfg = OmegaConf.create(
+        {
+            "seed": 42,
+            "paths": {"processed_dir": str(processed_dir)},
+            "training": {
+                "algorithm": "grpo",
+                "output_dir": str(tmp_path / "out_shuffle"),
+                "num_rollouts_per_prompt": 1,
+                "max_turns": 2,
+                "max_steps": 12,
+                "save_steps": 12,
+                "dry_run": False,
+                "shuffle_dataset": True,
+                "report_to": "none",
+            },
+            "reward": {"float_tolerance": 0.0001, "use_test_suite": False},
+        }
+    )
+
+    run_rlvr_training(cfg)
+    # Without shuffling, all 12 steps would only hit 'db_a'; with shuffling, multiple DBs appear
+    assert len(set(seen_dbs)) >= 2

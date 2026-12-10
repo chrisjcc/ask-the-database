@@ -207,6 +207,20 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                 "db_path": ":memory:",
             }
         ]
+    elif bool(getattr(training_cfg, "shuffle_dataset", True)) and len(instances) > 1:
+        import random
+
+        seed = int(getattr(cfg, "seed", 42))
+        random.Random(seed).shuffle(instances)
+        preview_window = min(len(instances), max_steps if max_steps > 0 else 250)
+        unique_dbs_preview = len({inst.get("db_id") for inst in instances[:preview_window]})
+        logger.info(
+            "Deterministically shuffled %d training instances (seed=%d; %d unique databases in first %d steps).",
+            len(instances),
+            seed,
+            unique_dbs_preview,
+            preview_window,
+        )
 
     # Initialize agent policy pipeline with explicit SFT checkpoint fallback resolution
     def _is_valid_checkpoint_dir(path_candidate: Path) -> bool:
