@@ -55,6 +55,10 @@ This directory contains the independent research documentation, technical feasib
    - Verifiable Reward Engine ($\mathcal{R}_{\text{TS}}$) branching diagram and mathematical formulations for Vanilla OPD, Binary OPDVR, and GRPD.
    - Command cookbook for dry runs and all 7 experimental conditions.
 
+7. 📈 **[Phase 5 Live Neural Empirical Results](empirical_results.md)**:
+   - Clean 7-condition (`C0`–`C6`) live Spider 1.0 Dev (`N = 1,034`) empirical benchmark under the Dual-Adapter 7B SFT Reference Teacher (Phase 5A).
+   - Validation of the `C5` negative control ablation (`46.81% TS`), Privileged Oracle DDL transfer (`C6 > C4` by `+4.64 pp TS`), and the Weak-Teacher ReLU Asymmetry finding motivating Phase 5B strong-teacher experiments.
+
 ---
 
 ## High-Level Verdict Summary
