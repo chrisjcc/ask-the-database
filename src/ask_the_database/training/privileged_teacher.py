@@ -321,6 +321,8 @@ class PrivilegedSchemaTeacher:
                     # Next-token prediction: logits at position t predict token at position t + 1
                     shift_logits = logits[:, :-1, :].float()  # (1, L - 1, V)
                     shift_targets = sub_ids[:, 1:]  # (1, L - 1)
+                    if shift_targets.device != shift_logits.device:
+                        shift_targets = shift_targets.to(shift_logits.device)
 
                     sub_logprobs = -torch.nn.functional.cross_entropy(
                         shift_logits.reshape(-1, shift_logits.size(-1)),
@@ -517,3 +519,122 @@ class PrivilegedSchemaTeacher:
             "weight_sharing_verified": sharing_active,
             "extra_base_parameters_allocated": extra_allocated_params,
         }
+
+
+def resolve_external_teacher_device(teacher_device: str = "auto") -> str:
+    """Resolve the target compute device for an external frozen teacher model.
+
+    When ``teacher_device == "auto"`` and multiple CUDA GPUs are visible
+    (e.g. ``CUDA_VISIBLE_DEVICES=0,1``), automatically dedicates ``"cuda:1"``
+    to the external teacher so the trainable student has full VRAM on ``"cuda:0"``.
+    """
+    normalized = str(teacher_device or "auto").strip()
+    if normalized.lower() != "auto":
+        return normalized
+    if torch.cuda.is_available():
+        if torch.cuda.device_count() > 1:
+            return "cuda:1"
+        return "cuda:0"
+    return "cpu"
+
+
+def load_external_teacher_model(
+    model_name_or_path: str,
+    teacher_device: str = "auto",
+    teacher_adapter_path: str | None = None,
+    load_in_4bit: bool = False,
+    load_in_8bit: bool = False,
+    torch_dtype: torch.dtype | None = None,
+) -> tuple[Any, Any, str]:
+    """Load an external frozen causal LM teacher (e.g., 14B Privileged Teacher).
+
+    Supports dedicated dual-GPU placement (``cuda:1``), optional 4-bit NF4 / 8-bit
+    quantization via ``bitsandbytes`` for single-GPU setups, and optional PEFT LoRA
+    adapter attachment. All parameters are frozen and placed in ``eval()`` mode.
+
+    Returns:
+        Tuple of ``(teacher_model, teacher_tokenizer, resolved_device)``.
+    """
+    import json
+
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    if load_in_4bit and load_in_8bit:
+        raise ValueError("Cannot enable both teacher_load_in_4bit and teacher_load_in_8bit.")
+
+    resolved_device = resolve_external_teacher_device(teacher_device)
+    model_kwargs: dict[str, Any] = {
+        "trust_remote_code": True,
+        "device_map": {"": resolved_device},
+    }
+
+    if load_in_4bit or load_in_8bit:
+        try:
+            from transformers import BitsAndBytesConfig
+        except ImportError as exc:
+            raise ImportError(
+                "Quantized external teacher loading requires 'transformers' with 'bitsandbytes'."
+            ) from exc
+
+        bnb_cls: Any = BitsAndBytesConfig
+        if load_in_4bit:
+            model_kwargs["quantization_config"] = bnb_cls(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_use_double_quant=True,
+                bnb_4bit_compute_dtype=torch.bfloat16,
+            )
+        else:
+            model_kwargs["quantization_config"] = bnb_cls(load_in_8bit=True)
+    else:
+        default_dtype = torch.bfloat16 if resolved_device.startswith("cuda") else torch.float32
+        model_kwargs["torch_dtype"] = torch_dtype or default_dtype
+
+    src_path = Path(model_name_or_path)
+    adapter_to_load: str | None = teacher_adapter_path
+
+    if src_path.is_dir() and (src_path / "adapter_config.json").exists():
+        with open(src_path / "adapter_config.json", encoding="utf-8") as f:
+            adapter_cfg = json.load(f)
+        base_id = str(adapter_cfg.get("base_model_name_or_path", "Qwen/Qwen2.5-Coder-7B-Instruct"))
+        if adapter_to_load is None:
+            adapter_to_load = str(src_path)
+        tokenizer_src = str(src_path) if (src_path / "tokenizer_config.json").exists() else base_id
+    else:
+        base_id = model_name_or_path
+        tokenizer_src = model_name_or_path
+
+    logger.info(
+        "Loading external frozen teacher '%s' onto %s (4bit=%s, 8bit=%s, adapter=%s)...",
+        base_id,
+        resolved_device,
+        load_in_4bit,
+        load_in_8bit,
+        adapter_to_load or "none",
+    )
+    teacher_tokenizer: Any = AutoTokenizer.from_pretrained(tokenizer_src, trust_remote_code=True)
+    teacher_model: Any = AutoModelForCausalLM.from_pretrained(base_id, **model_kwargs)
+
+    if adapter_to_load:
+        adapter_dir = Path(adapter_to_load)
+        if not (adapter_dir.is_dir() and (adapter_dir / "adapter_config.json").exists()):
+            raise FileNotFoundError(
+                f"Configured external teacher_adapter_path '{adapter_to_load}' does not exist "
+                "or is missing adapter_config.json."
+            )
+        from peft import PeftModel
+
+        teacher_model = PeftModel.from_pretrained(
+            teacher_model,
+            str(adapter_dir),
+            is_trainable=False,
+        )
+
+    for param in teacher_model.parameters():
+        param.requires_grad = False
+    if hasattr(teacher_model, "eval"):
+        teacher_model.eval()
+    if hasattr(teacher_model, "config") and hasattr(teacher_model.config, "use_cache"):
+        teacher_model.config.use_cache = False
+
+    return teacher_model, teacher_tokenizer, resolved_device

@@ -513,6 +513,7 @@ def run_opdvr_comparative_benchmark(
     output_json: Path | str = "results/opdvr_comparative_results.json",
     output_md: Path | str = "docs/research/opdvr/results_report.md",
     ingest_live_eval: bool = True,
+    c6_eval_file: str | Path | None = None,
 ) -> dict[str, Any]:
     """Execute comparative benchmark evaluation across experimental conditions.
 
@@ -555,12 +556,22 @@ def run_opdvr_comparative_benchmark(
         # Dynamically ingest live evaluation metrics from 'make evaluate' if enabled and available
         if ingest_live_eval:
             short_id = c_spec["id"].lower()  # e.g. "c0", "c1", "c2"
-            candidate_eval_files = [
-                Path(f"results/eval_{short_id}.json"),
-                Path(f"results/eval_{cid}.json"),
-                Path(f"models/eval/{cid}/summary.json"),
-                Path(c_spec.get("output_dir", "")) / "summary.json",
-            ]
+            candidate_eval_files: list[Path] = []
+            if cid == "c6_priv_grpd" and c6_eval_file is not None:
+                explicit_c6 = Path(c6_eval_file)
+                if not explicit_c6.is_file():
+                    raise FileNotFoundError(
+                        f"Explicit --c6-eval-file '{explicit_c6}' does not exist."
+                    )
+                candidate_eval_files.append(explicit_c6)
+            candidate_eval_files.extend(
+                [
+                    Path(f"results/eval_{short_id}.json"),
+                    Path(f"results/eval_{cid}.json"),
+                    Path(f"models/eval/{cid}/summary.json"),
+                    Path(c_spec.get("output_dir", "")) / "summary.json",
+                ]
+            )
             for candidate in candidate_eval_files:
                 if candidate.exists() and candidate.is_file():
                     try:
@@ -748,6 +759,12 @@ def main() -> None:
         default=False,
         help="Use calibrated white-paper reference values without ingesting results/eval_c*.json",
     )
+    parser.add_argument(
+        "--c6-eval-file",
+        type=str,
+        default=None,
+        help="Optional explicit evaluation JSON for Condition C6 (e.g. results/eval_c6_iter.json or results/eval_c6_14b.json)",
+    )
 
     args = parser.parse_args()
     results = run_opdvr_comparative_benchmark(
@@ -756,6 +773,7 @@ def main() -> None:
         output_json=args.json_output,
         output_md=args.md_output,
         ingest_live_eval=not args.reference_only,
+        c6_eval_file=args.c6_eval_file,
     )
 
     if args.strict and results["status"] not in ("PASSED", "PARTIAL"):

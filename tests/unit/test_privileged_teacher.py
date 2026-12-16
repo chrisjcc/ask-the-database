@@ -389,3 +389,65 @@ class TestPrivilegedSchemaTeacher:
         assert model.active_adapter == "default"
         assert model.lora_default.weight.requires_grad is True
         assert model.lora_teacher_sft.weight.requires_grad is False
+
+    def test_resolve_external_teacher_device_auto_and_explicit(self, monkeypatch: Any) -> None:
+        """Verify resolve_external_teacher_device dedicates cuda:1 on multi-GPU hosts."""
+        from ask_the_database.training.privileged_teacher import resolve_external_teacher_device
+
+        assert resolve_external_teacher_device("cuda:1") == "cuda:1"
+        assert resolve_external_teacher_device("cpu") == "cpu"
+
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+        assert resolve_external_teacher_device("auto") == "cuda:1"
+
+        monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+        assert resolve_external_teacher_device("auto") == "cuda:0"
+
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+        assert resolve_external_teacher_device("auto") == "cpu"
+
+    def test_load_external_teacher_model_freezes_params_and_validates_quant(
+        self, monkeypatch: Any
+    ) -> None:
+        """Verify load_external_teacher_model pins device, freezes weights, and rejects 4bit+8bit."""
+        import pytest
+        import transformers
+
+        from ask_the_database.training.privileged_teacher import load_external_teacher_model
+
+        with pytest.raises(ValueError, match="Cannot enable both"):
+            load_external_teacher_model(
+                "Qwen/Qwen2.5-Coder-14B-Instruct",
+                load_in_4bit=True,
+                load_in_8bit=True,
+            )
+
+        captured_kwargs: dict[str, Any] = {}
+        dummy_teacher = DummyCausalLM(vocab_size=32, hidden_dim=8)
+        dummy_teacher.train()
+
+        def fake_from_pretrained(model_id: str, **kwargs: Any) -> Any:
+            captured_kwargs["model_id"] = model_id
+            captured_kwargs.update(kwargs)
+            return dummy_teacher
+
+        def fake_tok_from_pretrained(model_id: str, **kwargs: Any) -> Any:
+            return DummyTokenizer()
+
+        monkeypatch.setattr(
+            transformers.AutoModelForCausalLM, "from_pretrained", fake_from_pretrained
+        )
+        monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", fake_tok_from_pretrained)
+
+        model, tok, resolved_dev = load_external_teacher_model(
+            "Qwen/Qwen2.5-Coder-14B-Instruct",
+            teacher_device="cpu",
+        )
+        assert resolved_dev == "cpu"
+        assert captured_kwargs["model_id"] == "Qwen/Qwen2.5-Coder-14B-Instruct"
+        assert captured_kwargs["device_map"] == {"": "cpu"}
+        assert model is dummy_teacher
+        assert isinstance(tok, DummyTokenizer)
+        assert model.training is False
+        assert all(not p.requires_grad for p in model.parameters())
