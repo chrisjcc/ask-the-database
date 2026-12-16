@@ -49,12 +49,21 @@ class SkyRLSQLEnvironment:
         self.registry = DatabaseToolRegistry(self.db_path)
         self.reward_evaluator.reset()
 
+        available_tables: list[str] | None = None
+        try:
+            tables = self.registry.schema_manager.get_tables()
+            if tables:
+                available_tables = tables
+        except Exception:
+            available_tables = None
+
         self.state = InteractionState(
             question=self.question,
             db_id=self.db_id,
             db_path=self.db_path,
             gold_sql=self.gold_sql,
             max_turns=self.max_turns,
+            available_tables=available_tables,
         )
         self.history = self.state.to_chat_history()
         return self._format_observation()

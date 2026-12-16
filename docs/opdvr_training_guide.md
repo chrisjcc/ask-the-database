@@ -35,7 +35,11 @@ All multi-turn reinforcement learning and policy distillation methods in AskTheD
 
 ### Core Invariants of the Unified Engine:
 1. **Shared Forward-Pass Pipeline**: All algorithms (`grpo`, `dapo`, `gspo`, `opd`, `opdvr`, and `grpd`) execute through `scripts/train_rlvr.py` using [`TRLGRPOAdapter`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/src/ask_the_database/training/adapters/trl_grpo.py#L475) and [`compute_policy_loss`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/src/ask_the_database/training/adapters/trl_grpo.py#L203).
-2. **Zero Duplicate Parameter VRAM**: When running in shared base model mode (`share_base_model: true`), the [`PrivilegedSchemaTeacher`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/src/ask_the_database/training/privileged_teacher.py#L23) temporarily disables the student's PEFT/LoRA adapter during its forward pass (`model.disable_adapter()`). The teacher evaluates token log-probabilities using the student's base parameters, consuming **zero extra parameter memory**.
+2. **Dual-Adapter Reference Teacher Architecture (Zero Duplicate Base VRAM)**: When initializing RLVR from a PEFT LoRA SFT checkpoint (`models/sft/c0_harness_zero`) with `share_base_model: true`, the system hosts **two lightweight LoRA adapters on a single shared 7B base model** (~100 MB adapter overhead instead of duplicating 14 GB of base weights):
+   - **Trainable Student Adapter (`default`)**: Initialized from `models/sft/c0_harness_zero` and updated via RLVR / OPDVR / GRPD policy gradients.
+   - **Frozen SFT Reference Teacher Adapter (`teacher_sft`)**: A frozen copy of `models/sft/c0_harness_zero` activated exclusively inside [`PrivilegedSchemaTeacher`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/src/ask_the_database/training/privileged_teacher.py#L23) during `torch.no_grad()` teacher log-probability scoring (`model.set_adapter("teacher_sft")` $\to$ restore `"default"`). This guarantees that the reference teacher $\pi_T$ remains fully aligned with the SFT interactive tool-use protocol (`<tool>`, `<final_answer>`).
+   - **Condition C6 (Privileged Schema Teacher)**: Combines the frozen `teacher_sft` reference policy with full database Oracle DDL injected into the teacher's system prompt (`privileged_schema: true`), aligning token log-probabilities 1-to-1 with the unprivileged student's action tokens.
+   - **Merged-Base Fallback & Clean Checkpointing**: When starting from a full-weight merged SFT checkpoint rather than a PEFT adapter, the teacher falls back seamlessly to `model.disable_adapter()`. During checkpoint serialization, `save_pretrained(..., selected_adapters=["default"])` persists only the trained student adapter so downstream `make evaluate` pipelines load checkpoints transparently.
 3. **Strict Action Token Loss Masking**: The [`ActionMaskGenerator`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/src/ask_the_database/training/action_masking.py#L36) isolates student-generated actions:
    $$M_t = \begin{cases} 1.0, & \text{inside agent thought traces, tool calls, or final SQL answers} \\ 0.0, & \text{inside SQLite sandbox observations, schema dumps, or user prompts} \end{cases}$$
    Observation tokens receive strictly zero gradient updates, eliminating policy gradient leakage and reward hacking.
@@ -107,11 +111,12 @@ flowchart TD
 - **Configuration**: `algorithm: "grpd"`, `distillation.gating_mode: "relu"`.
 - **Formulation**:
   Given a group of $G$ rollouts per prompt with group-normalized relative advantage $\hat{A}_i = \frac{R_i - \mathrm{mean}(R)}{\mathrm{std}(R) + \epsilon}$:
-  $$r_{t,i}^{\text{GRPD}} = \hat{A}_i \cdot \mathrm{ReLU}\left( \mathrm{sign}(\hat{A}_i) \cdot \left(\log \pi_T(y_{t,i} \mid x, y_{<t,i}) - \log \pi_\theta(y_{t,i} \mid x, y_{<t,i})\right) \right)$$
-- **Policy Gradient Loss**:
-  $$\mathcal{L}_{\text{GRPD}}(\theta) = - \frac{1}{\sum_{i,t} M_{t,i}} \sum_{i=1}^G \sum_{t=1}^T M_{t,i} \cdot r_{t,i}^{\text{GRPD}} \cdot \log \pi_\theta(y_{t,i} \mid x, y_{<t,i})$$
-- **Behavior**: Dense token credit assignment scales with group-relative trajectory advantages. On queries where all candidates fail ($\mathrm{std}(R) = 0$), the GRPD token reward remains active via teacher guidance, eliminating cold-start exploration plateaus.
-- **Privileged Schema Teacher**: When `privileged_schema: true`, the teacher prompt is automatically augmented with the database's complete oracle DDL schema, transferring relational join priors to an unprivileged student.
+  $$r_{t,i}^{\text{GRPD}} = \hat{A}_i \cdot \mathrm{ReLU}\left( \mathrm{sign}(\hat{A}_i) \cdot \mathrm{clip}\left(\log \pi_T(y_{t,i} \mid x, y_{<t,i}) - \log \pi_\theta(y_{t,i} \mid x, y_{<t,i}),\, -c,\, +c\right) \right)$$
+- **Composite Policy Objective & Bounded Distillation Scaling**:
+  $$\mathcal{L}(\theta) = \mathcal{L}_{\text{GRPO}}(\theta) + \lambda_{\text{distill}} \cdot \mathcal{L}_{\text{GRPD}}(\theta)$$
+  with default symmetric log-ratio clip $c = 2.0$ (`distillation.log_ratio_clip: 2.0`) and relative distillation weight $\lambda_{\text{distill}} = 0.2$ (`distillation.weight: 0.2`). Bounding the log-ratio preserves exact ReLU sign alignment (Proposition C.1) while keeping token-level distillation gradients well-conditioned relative to group-normalized verifiable advantages.
+- **Behavior**: Dense token credit assignment scales with group-relative trajectory advantages. On queries where all candidates fail ($\mathrm{std}(R) = 0$), the GRPD token reward remains active via outcome-sign teacher guidance, eliminating cold-start exploration plateaus.
+- **Privileged Schema Teacher (Condition C6)**: When `privileged_schema: true`, the frozen `teacher_sft` reference adapter is evaluated with the database's complete oracle DDL schema prepended to its system prompt, transferring column and join priors to an unprivileged student operating via interactive tool calls.
 
 ---
 
@@ -130,7 +135,7 @@ train-grpd:
 | Target | Default Configuration | Primary Use Case |
 | :--- | :--- | :--- |
 | `make train-rlvr` | [`configs/training/rlvr.yaml`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/configs/training/rlvr.yaml) | **General RLVR launcher**: Runs any training method (`grpo`, `dapo`, `gspo`, `opd`, `opdvr`, `grpd`) with arbitrary Hydra CLI overrides. |
-| `make train-grpd` | [`configs/training/rlvr_grpd.yaml`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/configs/training/rlvr_grpd.yaml) | **Preset distillation launcher**: Preconfigures GRPD with ReLU gating, base weight sharing, privileged schema injection, and saves checkpoints to `models/rlvr/grpd_final`. |
+| `make train-grpd` | [`configs/training/rlvr_grpd.yaml`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/configs/training/rlvr_grpd.yaml) | **Preset distillation launcher**: Preconfigures GRPD with ReLU gating, base weight sharing, `privileged_schema: false` (enabled explicitly for C6 via `make train-c6-priv-grpd`), and saves checkpoints to `models/rlvr/grpd_final`. |
 
 ---
 
@@ -146,40 +151,40 @@ make train-grpd ARGS="dry_run=true"
 make train-grpd ARGS="dry_run=true training.max_steps=5"
 ```
 
-### B. Launching Specific Algorithmic Conditions
+### B. Stage 1: Training All 7 Experimental Conditions (C0–C6)
 
-#### 1. Condition C4: Full GRPD (Group Relative Policy Distillation)
+Use the dedicated per-condition Makefile targets below so every checkpoint is saved directly to the exact `models/sft/c0_harness_zero` and `models/rlvr/c1..c6` directories consumed by Stage 2 evaluation (`make evaluate`) and Stage 3 adjudication (`make compare-opdvr`). Check `nvidia-smi` first and export an idle GPU index:
+
 ```bash
-make train-grpd
+# ==============================================================================
+# STAGE 1: Training (C0 SFT Baseline + C1–C6 RLVR / OPDVR / GRPD Conditions)
+# ==============================================================================
 
-# Or equivalently using the general launcher:
-make train-rlvr ARGS="training=rlvr_grpd"
+export CUDA_VISIBLE_DEVICES=1
+
+# C0: Harness-Zero SFT Baseline (skip if models/sft/c0_harness_zero already exists)
+make train-c0-sft 2>&1 | tee train_c0_sft.log
+
+# C1: Pure RLVR (GRPO)
+make train-c1-grpo 2>&1 | tee train_c1_grpo.log
+
+# C2: Vanilla OPD + GRPO (Un-gated Distillation)
+make train-c2-opd 2>&1 | tee train_c2_opd.log
+
+# C3: Binary OPDVR (Binary Outcome ReLU-Gated Distillation)
+make train-c3-opdvr 2>&1 | tee train_c3_opdvr.log
+
+# C4: Full GRPD (Proposed — Group-Advantage Sign-Aligned ReLU Gate)
+make train-c4-grpd 2>&1 | tee train_c4_grpd.log
+
+# C5: Inverted GRPD (Negative Control Ablation — Inverted ReLU Gate)
+make train-c5-inv-grpd 2>&1 | tee train_c5_inv_grpd.log
+
+# C6: Privileged Schema GRPD (Full Oracle DDL Injected into Teacher)
+make train-c6-priv-grpd 2>&1 | tee train_c6_priv_grpd.log
 ```
 
-#### 2. Condition C6: Privileged Schema Teacher GRPD
-```bash
-make train-grpd ARGS="training.distillation.privileged_schema=true"
-```
-
-#### 3. Condition C3: Binary OPDVR
-```bash
-make train-rlvr ARGS="training.algorithm=opdvr training.distillation.enabled=true training.distillation.gating_mode=relu"
-```
-
-#### 4. Condition C2: Vanilla OPD (Un-gated Baseline)
-```bash
-make train-rlvr ARGS="training.algorithm=opd training.distillation.enabled=true training.distillation.gating_mode=none"
-```
-
-#### 5. Condition C5: Inverted GRPD (Negative Control Ablation)
-```bash
-make train-grpd ARGS="training.distillation.gating_mode=inverse"
-```
-
-#### 6. Condition C1: Pure RLVR Baseline (GRPO without Distillation)
-```bash
-make train-rlvr ARGS="training.algorithm=grpo training.distillation.enabled=false"
-```
+> **Custom Overrides**: Each target accepts `ARGS="..."` for Hydra overrides (for example, `make train-c4-grpd ARGS="training.max_steps=100"`), and generic launchers (`make train-rlvr`, `make train-grpd`) remain available for ad-hoc experiments.
 
 ---
 
@@ -255,25 +260,29 @@ flowchart TD
 Execute `make evaluate` on each trained condition checkpoint over the Spider 1.0 Dev split ($N=1,034$ queries). Each run loads the model weights into GPU VRAM, runs multi-turn agent interaction, executes queries against real SQLite databases, and produces an `eval_c*.json` summary:
 
 ```bash
-# Evaluate Condition C0 (Harness-Zero SFT Baseline)
+# ==============================================================================
+# STAGE 2: Spider 1.0 Dev Evaluation (1,034 Queries)
+# ==============================================================================
+
+# C0: Harness-Zero SFT Baseline
 make evaluate ARGS="evaluation.model_path=models/sft/c0_harness_zero evaluation.summary_file=results/eval_c0.json"
 
-# Evaluate Condition C1 (Pure RLVR GRPO)
+# C1: Pure RLVR (GRPO)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c1_pure_grpo evaluation.summary_file=results/eval_c1.json"
 
-# Evaluate Condition C2 (Vanilla OPD+GRPO)
+# C2: Vanilla OPD + GRPO (Un-gated Distillation)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c2_vanilla_opd evaluation.summary_file=results/eval_c2.json"
 
-# Evaluate Condition C3 (Binary OPDVR)
+# C3: Binary OPDVR (Binary Outcome ReLU-Gated Distillation)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c3_binary_opdvr evaluation.summary_file=results/eval_c3.json"
 
-# Evaluate Condition C4 (Full GRPD - Proposed Target)
+# C4: Full GRPD (Proposed — Group-Advantage Sign-Aligned ReLU Gate)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c4_grpd evaluation.summary_file=results/eval_c4.json"
 
-# Evaluate Condition C5 (Inverted GRPD - Negative Control Ablation)
+# C5: Inverted GRPD (Negative Control Ablation — Inverted ReLU Gate)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c5_inv_grpd evaluation.summary_file=results/eval_c5.json"
 
-# Evaluate Condition C6 (Privileged Schema GRPD)
+# C6: Privileged Schema GRPD (Full Oracle DDL Injected into Teacher)
 make evaluate ARGS="evaluation.model_path=models/rlvr/c6_priv_grpd evaluation.summary_file=results/eval_c6.json"
 ```
 

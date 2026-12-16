@@ -40,6 +40,7 @@ class InteractionState:
     db_path: str
     gold_sql: str | None = None
     max_turns: int = 5
+    available_tables: list[str] | None = None
     turns: list[TurnRecord] = field(default_factory=list)
 
     def add_turn(
@@ -97,6 +98,11 @@ class InteractionState:
 
     def to_chat_history(self) -> list[dict[str, str]]:
         """Format trajectory into ChatML-compatible message list."""
+        user_lines = [f"Database: {self.db_id}"]
+        if self.available_tables:
+            user_lines.append(f"Tables: {', '.join(self.available_tables)}")
+        user_lines.append(f"Question: {self.question}")
+
         messages: list[dict[str, str]] = [
             {
                 "role": "system",
@@ -111,7 +117,7 @@ class InteractionState:
             },
             {
                 "role": "user",
-                "content": f"Database: {self.db_id}\nQuestion: {self.question}",
+                "content": "\n".join(user_lines),
             },
         ]
         for t in self.turns:

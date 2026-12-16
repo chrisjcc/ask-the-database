@@ -56,6 +56,8 @@ class GRPOTrainingConfig:
     privileged_schema: bool = True
     gating_mode: Literal["none", "relu", "inverse"] = "relu"
     distillation_eps: float = 1e-8
+    distillation_weight: float = 0.2
+    distillation_log_ratio_clip: float = 2.0
     max_ddl_tokens: int = 2500
     extra_kwargs: dict[str, Any] = field(default_factory=dict)
 
@@ -75,9 +77,18 @@ class GRPOTrainingConfig:
                 return default if val is None else val
             return default
 
-        dist_cfg = (
-            cfg.get("distillation", {}) if hasattr(cfg, "get") else getattr(cfg, "distillation", {})
-        )
+        dist_cfg: Any = None
+        if hasattr(training_cfg, "get"):
+            dist_cfg = training_cfg.get("distillation", None)
+        elif hasattr(training_cfg, "distillation"):
+            dist_cfg = getattr(training_cfg, "distillation", None)
+
+        if dist_cfg is None:
+            dist_cfg = (
+                cfg.get("distillation", {})
+                if hasattr(cfg, "get")
+                else getattr(cfg, "distillation", {})
+            )
         if hasattr(dist_cfg, "_content") or hasattr(dist_cfg, "__dict__"):
             with contextlib.suppress(Exception):
                 dist_cfg = OmegaConf.to_container(dist_cfg, resolve=True)
@@ -121,6 +132,8 @@ class GRPOTrainingConfig:
             privileged_schema=bool(dist_cfg.get("privileged_schema", True)),
             gating_mode=gating_mode_val,  # type: ignore[arg-type]
             distillation_eps=float(dist_cfg.get("eps", 1e-8)),
+            distillation_weight=float(dist_cfg.get("weight", 0.2)),
+            distillation_log_ratio_clip=float(dist_cfg.get("log_ratio_clip", 2.0)),
             max_ddl_tokens=int(dist_cfg.get("max_ddl_tokens", 2500)),
         )
 
@@ -501,6 +514,7 @@ class TRLGRPOAdapter(BaseRLAdapter):
             self.grpo_config = GRPOTrainingConfig.from_dict_config(config)
 
         self.output_dir = Path(self.grpo_config.output_dir)
+        self.teacher: Any | None = None
 
     def initialize_models(self) -> None:
         """Initialize actor policy and tokenizer."""
@@ -631,19 +645,30 @@ class TRLGRPOAdapter(BaseRLAdapter):
         min_reward = min(rewards) if n > 0 else 0.0
         max_reward = max(rewards) if n > 0 else 0.0
 
-        # Construct dummy tensor logs for telemetry calculation
+        # Construct dummy tensor logs for telemetry calculation, aligning (L-1) next-token teacher_logps with (L) action_mask
         rewards_t = torch.tensor(rewards, dtype=torch.float32)
-        seq_len = action_mask.shape[1] if action_mask is not None else 8
+        aligned_action_mask = action_mask.detach().cpu() if action_mask is not None else None
+        if teacher_logps is not None:
+            old_logps = teacher_logps.detach().cpu().float()
+            seq_len = old_logps.shape[1]
+            if aligned_action_mask is not None:
+                if aligned_action_mask.shape[1] == seq_len + 1:
+                    aligned_action_mask = aligned_action_mask[:, 1:]
+                elif aligned_action_mask.shape[1] > seq_len:
+                    aligned_action_mask = aligned_action_mask[:, :seq_len]
+                elif aligned_action_mask.shape[1] < seq_len:
+                    diff = seq_len - aligned_action_mask.shape[1]
+                    aligned_action_mask = torch.nn.functional.pad(aligned_action_mask, (0, diff))
+        else:
+            seq_len = aligned_action_mask.shape[1] if aligned_action_mask is not None else 8
+            old_logps = (
+                torch.full((n, seq_len), 0.1, dtype=torch.float32)
+                if self.grpo_config.algorithm in ("opd", "opdvr", "grpd")
+                else torch.zeros((n, seq_len), dtype=torch.float32)
+            )
+
         dummy_logps = torch.zeros((n, seq_len), dtype=torch.float32)
         dummy_mask = torch.ones((n, seq_len), dtype=torch.float32)
-
-        if teacher_logps is not None:
-            old_logps = teacher_logps
-        elif self.grpo_config.algorithm in ("opd", "opdvr", "grpd"):
-            # Provide non-identical teacher baseline to compute diagnostics under dummy inputs
-            old_logps = dummy_logps + 0.1
-        else:
-            old_logps = dummy_logps
 
         # Enable gradient tracking on logps to compute policy gradient norm
         active_logps = dummy_logps.clone().detach().requires_grad_(True)
@@ -654,7 +679,7 @@ class TRLGRPOAdapter(BaseRLAdapter):
             rewards=rewards_t,
             group_size=g,
             config=self.grpo_config,
-            action_mask=action_mask,
+            action_mask=aligned_action_mask,
         )
 
         grad_norm = 0.0
@@ -678,7 +703,12 @@ class TRLGRPOAdapter(BaseRLAdapter):
         )
         return metrics
 
-    def initialize_teacher(self, model: Any | None = None, tokenizer: Any | None = None) -> None:
+    def initialize_teacher(
+        self,
+        model: Any | None = None,
+        tokenizer: Any | None = None,
+        teacher_adapter_name: str | None = None,
+    ) -> None:
         """Initialize PrivilegedSchemaTeacher if distillation is enabled."""
         if self.grpo_config.distillation_enabled:
             from ask_the_database.training.privileged_teacher import PrivilegedSchemaTeacher
@@ -688,12 +718,15 @@ class TRLGRPOAdapter(BaseRLAdapter):
                 tokenizer=tokenizer,
                 is_shared_base=self.grpo_config.share_base_model,
                 max_ddl_tokens=self.grpo_config.max_ddl_tokens,
+                teacher_adapter_name=teacher_adapter_name,
             )
             logger.info(
-                "Initialized PrivilegedSchemaTeacher for %s (gating=%s, shared_base=%s)",
+                "Initialized PrivilegedSchemaTeacher for %s (gating=%s, shared_base=%s, teacher_adapter=%s, privileged_schema=%s)",
                 self.grpo_config.algorithm.upper(),
                 self.grpo_config.gating_mode,
                 self.grpo_config.share_base_model,
+                teacher_adapter_name or "disable_adapter",
+                self.grpo_config.privileged_schema,
             )
 
     def save_checkpoint(self, output_dir: str) -> None:
@@ -710,6 +743,9 @@ class TRLGRPOAdapter(BaseRLAdapter):
             "distillation_enabled": self.grpo_config.distillation_enabled,
             "gating_mode": self.grpo_config.gating_mode,
             "share_base_model": self.grpo_config.share_base_model,
+            "privileged_schema": self.grpo_config.privileged_schema,
+            "distillation_weight": self.grpo_config.distillation_weight,
+            "distillation_log_ratio_clip": self.grpo_config.distillation_log_ratio_clip,
         }
         import json
 
