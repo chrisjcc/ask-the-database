@@ -1,7 +1,7 @@
 # Technical Feasibility & Comparative Assessment Study: SQL-Zero
 
-**Document Version**: 1.0.0  
-**Date**: November 7, 2026  
+**Document Version**: 2.0.0 *(Post-OPDVR / Phase 5B & Spider 2.0-SQLite Refresh)*  
+**Date**: December 19, 2026 *(v1.0.0: November 7, 2026)*  
 **Target Paper**: *SQL-Zero: Self-Evolving Text-to-SQL* ([arXiv:2609.04697v1](https://arxiv.org/abs/2609.04697), Sep 2026)  
 **Target Repository**: [https://anonymous.4open.science/r/sql-zero-artifact-478E](https://anonymous.4open.science/r/sql-zero-artifact-478E)  
 **Assessing Project**: **AskTheDatabase** ([White Paper Draft](../../papers/draft/main.pdf) & [Architecture Repo](https://github.com/chrisjcc/ask-the-database))  
@@ -19,10 +19,10 @@ However, they tackle this bottleneck through radically divergent mechanisms:
 * **SQL-Zero** introduces a **zero-annotation proposer–solver self-play spiral**: a Challenger ($\pi_\theta$) and a Solver ($\pi_\phi$) start from the exact same base model (Qwen2.5-Coder-3B/7B-Instruct) and co-evolve via alternating Group Relative Policy Optimization (GRPO). Ground truth is established solely through execution multiset equality ($\operatorname{Exec}(D, \hat{s}) \cong \operatorname{Exec}(D, s)$). Task difficulty is dynamically calibrated through an $n=5$ solver rollout gate peaking at "hard-yet-solvable" ($k=1$), while diversity collapse is mitigated using a masked-SQL-template repetition penalty ($\rho = \lambda |c| / |B|$).
 * **AskTheDatabase** operates as a **compound agentic post-training and test-time verification ecosystem**:
   1. *Harness-Zero Procedural Distillation*: An in-flight procedural reviewer ($\mathcal{K}_{\text{SQL}}$) guides students during interactive exploration with **zero ground-truth SQL leakage**, eliminating both the survivorship bias of teacher rejection sampling and the blind exploration waste of unguided self-play.
-  2. *Cold-Start RLVR & Exploration Dynamics*: Directly addresses zero-variance advantage collapse in GRPO without requiring unguided adversarial self-play.
+  2. *On-Policy Distillation with Verifiable Reward (OPDVR) & Iterative Privileged GRPD*: Replaces sparse trajectory-only credit assignment with sign-aligned ReLU token distillation paired with a Dual-Adapter Weight-Shared Privileged Teacher (~100 MB adapter overhead). Live Phase 5B experiments proved monotonic iterative bootstrapping (`C0 47.10%` $\to$ `C1 68.47%` $\to$ `R1 69.54%` $\to$ **`R2 70.02% TS / 73.89% EX / 95.16% VA`**, passing `H4` at **`98.37%`** 14B scale parity on a single 7B GPU) while establishing two strict teacher prerequisites: **protocol alignment** and **policy strength ($\pi_T > \pi_\theta$)**.
   3. *Hierarchical Verifiable Rewards with Mutation Testing*: Evaluates candidate queries across $K$ perturbed database states (Test-Suite Mutation Equivalence, $\mathcal{R}_{\text{TS}}$), completely eliminating the false-positive table matches that plague SQL-Zero's single-state multiset equality.
   4. *Multi-Turn Agentic Action Space*: Models database querying as an interactive POMDP (`inspect_schema`, `sample_data`, `execute_sql`, `final_answer`), whereas SQL-Zero is strictly confined to static, single-turn query parsing with monolithic in-prompt DDL.
-  5. *Compound Test-Time Verification*: Continuous logit expectation ($\mathbb{E}[S]$), Candidate Pool Quality Theory (Theorem 4.1), and Probabilistic Pivot Tournaments providing orthogonal test-time scaling ($+8.13\,\text{pp}$ TS boost).
+  5. *Compound Test-Time Verification & Zero-Budget Micro-Harness*: Continuous logit expectation ($\mathbb{E}[S]$), Candidate Pool Quality Theory (Theorem 4.1), Probabilistic Pivot Tournaments ($+8.13\,\text{pp}$ TS boost), and a 35-case in-memory golden regression harness executing in **~24 ms** on CPU.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────────────────────┐
@@ -52,11 +52,11 @@ However, they tackle this bottleneck through radically divergent mechanisms:
 └──────────────────────────────┴──────────────────────────────┴───────────────────────────────┘
 ```
 
-### Strategic Recommendation: **SELECTIVELY ADAPT CHALLENGER DIFFICULTY GATING & MASKED-TEMPLATE DEDUPLICATION FOR ENTERPRISE DATA SYNTHESIS; RETAIN HARNESS-ZERO PROCEDURAL REPAIR & MUTATION VERIFICATION**
+### Strategic Recommendation (v2.0.0 — Reaffirmed & Upgraded Post-OPDVR/GRPD): **SELECTIVELY ADAPT CHALLENGER DIFFICULTY GATING & MASKED-TEMPLATE DEDUPLICATION FOR UNLABELED ENTERPRISE TASK SYNTHESIS; TRAIN VIA ITERATIVE PRIVILEGED GRPD (`C6-Iter`) WITH GOLD-SUBGRAPH DDL**
 
 > [!IMPORTANT]
-> **Key Architectural Takeaway**: Do **not** replace AskTheDatabase's core procedural distillation or multi-turn agentic framework with SQL-Zero's unguided proposer–solver self-play spiral. SQL-Zero exhibits severe systemic pathologies: **rapid policy entropy collapse ($0.34 \to 0.06$)**, **catastrophic transfer erosion at 7B (-2.5 points on Spider)**, and a **non-compounding plateau after iteration 1**.  
-> However, SQL-Zero's **Adversarial Challenger Formulation** (specifically its **Difficulty Gating Function $d(k)$** peaking at $k=1$ and its **Masked-SQL-Template Repetition Penalty $\rho = \lambda |c|/|B|$**) provides a mathematical foundation for synthesizing high-difficulty training tasks over **unlabeled enterprise schemas** (e.g., our newly integrated [49 Spider 2.0-DBT DuckDB/SQLite databases](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/scripts/download_spider2_dbt.py)).
+> **Key Architectural Takeaway**: Do **not** replace AskTheDatabase's core Harness-Zero + Iterative Privileged GRPD alignment engine with SQL-Zero's unguided proposer–solver self-play spiral. SQL-Zero exhibits severe systemic pathologies: **rapid policy entropy collapse ($0.34 \to 0.06$)**, **catastrophic transfer erosion at 7B (-2.5 points on Spider)**, and a **non-compounding plateau after iteration 1**.  
+> However, live Spider 2.0-SQLite evaluation of our Phase 5B winner (`c6_iter_r2_grpd`, `70.02% TS` on Spider 1.0) revealed **strong zero-shot execution validity (`64.44% VA`, +50.37 pp over earlier baselines) alongside a wide semantic enterprise gap (`2.96% EX`)**. This makes `c6_iter_r2_grpd` an ideal **protocol-aligned, high-yield Challenger seed** to adapt SQL-Zero's **Difficulty Gating Function $d(k)$** (peaking at $k=1$) and **Masked-SQL-Template Repetition Penalty ($\rho = \lambda |c|/|B|$)** over our [49 unlabeled Spider 2.0-DBT DuckDB/SQLite databases](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/scripts/download_spider2_dbt.py), feeding directly into **Iterative Privileged GRPD** with gold-subgraph DDL extraction.
 
 ---
 
@@ -240,13 +240,13 @@ A key finding of SQL-Zero is its ablation of the explicit reasoning bonus ($b=0.
 | Dimension | SQL-Zero (Gong et al., Sep 2026) | HarnessSQL (Yang et al., Oct 2026) | AskTheDatabase (Current Framework) | Technical Assessment |
 | :--- | :--- | :--- | :--- | :--- |
 | **Data Dependency** | **Zero annotations**: Only database schemas and executable contents required. | Heavy dependency on **proprietary teacher trajectories** (GPT-4o rollouts). | **Zero gold SQL leakage**: Uses procedural rules ($\mathcal{K}_{\text{SQL}}$) and DB schemas. | **SQL-Zero & AskTheDatabase lead**: Eliminates reliance on proprietary teacher models. |
-| **Exploration Paradigm** | **Adversarial Self-Play**: Challenger vs. Solver alternating GRPO updates. | **Post-Hoc Rejection Sampling**: Collects successful teacher rollouts; discards failures. | **In-Flight Procedural Distillation**: Mid-flight review & repair without gold SQL leakage. | **AskTheDatabase leads**: Avoids survivorship bias and eliminates self-play entropy collapse. |
+| **Exploration & Alignment Paradigm** | **Adversarial Self-Play**: Challenger vs. Solver alternating GRPO updates. | **Post-Hoc Rejection Sampling**: Collects successful teacher rollouts; discards failures. | **Harness-Zero + Iterative Privileged GRPD**: In-flight procedural review ($\mathcal{K}_{\text{SQL}}$) + sign-aligned ReLU token distillation with Dual-Adapter Privileged Teacher (`70.02% TS`, `98.37%` 14B parity). | **AskTheDatabase leads**: Avoids survivorship bias, eliminates self-play entropy collapse, and compounds monotonically across rounds (`68.47% -> 69.54% -> 70.02%`). |
 | **Interaction Horizon** | **Single-Turn Static Parsing**: Context must contain complete DDL + sample rows. | **Multi-Turn POMDP**: 4-tool contract (`DSH-SQL`) with up to 32K context windows. | **Multi-Turn Interactive MDP**: 4-tool registry (`DatabaseToolRegistry`) with sandboxing. | **AskTheDatabase & HarnessSQL lead**: SQL-Zero cannot scale beyond small schemas ($<20$ tables). |
 | **Reward Verification Rigor** | **Binary Multiset Match**: Single database state execution match $\operatorname{Exec}(D, \hat{s}) \cong \operatorname{Exec}(D, s)$. | **Binary Terminal Match**: Single database execution equivalence against oracle. | **4-Tier Hierarchical Mutation Rubric**: Validated across $K$ mutated DB states ($\mathcal{R}_{\text{TS}}$). | **AskTheDatabase decisively leads**: Zero false-positive matches; rewards error recovery. |
 | **Test-Time Search & Scaling** | **None**: Greedy single-pass generation ($\text{greedy@1}$). | **None**: Greedy single-pass rollout in harness. | **Compound Verification**: Continuous Logits, Probabilistic Pivot Tournaments, Trajectory Verifier. | **AskTheDatabase decisively leads**: $+8.13\,\text{pp}$ orthogonal test-time boost. |
-| **Target Database Complexity** | **Academic Schemas**: Spider 1.0 (3–5 tables) and BIRD (medium complexity). | **Enterprise Schemas**: Spider 2.0-SQLite & DBT (20–80+ tables, millions of rows). | **Hybrid Cross-Domain**: Spider 1.0, Spider-Realistic, and Spider 2.0-SQLite integration. | **AskTheDatabase & HarnessSQL lead**: Real-world enterprise schema handling. |
-| **Computational Efficiency** | **Heavy GPU Footprint**: 820 GPU-hours (H100/B200) for 3 iterations of self-play. | **Extreme Distributed Footprint**: Slime + Megatron-LM + Ray + vLLM. | **Accessible & Sub-Second**: Hugging Face TRL + SkyRL + **Zero-Budget Micro-Harness** (126.8 ms). | **AskTheDatabase decisively leads**: Democratized, reproducible local/server development. |
-| **Policy Stability & Entropy** | **Unstable**: Monotonic entropy collapse ($0.34 \to 0.06$); 7B transfer erosion. | **Stable**: SFT warm-start anchors policy; DAPO dynamic sampling filters null groups. | **Stable**: Controlled RLVR, explicit variance bounds, procedural gating. | **AskTheDatabase & HarnessSQL lead**: SQL-Zero suffers from unconstrained self-play decay. |
+| **Target Database Complexity** | **Academic Schemas**: Spider 1.0 (3–5 tables) and BIRD (medium complexity). | **Enterprise Schemas**: Spider 2.0-SQLite & DBT (20–80+ tables, millions of rows). | **Hybrid Cross-Domain**: Spider 1.0 (`70.02% TS / 95.16% VA`), Spider-Realistic, and Spider 2.0-SQLite (`64.44% VA` zero-shot). | **AskTheDatabase & HarnessSQL lead**: Real-world enterprise schema handling. |
+| **Computational Efficiency** | **Heavy GPU Footprint**: 820 GPU-hours (H100/B200) for 3 iterations of self-play. | **Extreme Distributed Footprint**: Slime + Megatron-LM + Ray + vLLM. | **Single-GPU Accessible & Sub-Second**: Dual-adapter shared-base 7B GRPD (~100 MB teacher overhead, ~2h/round on 1× A6000) + **Zero-Budget Micro-Harness** (~24 ms). | **AskTheDatabase decisively leads**: Democratized, reproducible single-GPU training & instant gating. |
+| **Policy Stability & Entropy** | **Unstable**: Monotonic entropy collapse ($0.34 \to 0.06$); 7B transfer erosion. | **Stable**: SFT warm-start anchors policy; DAPO dynamic sampling filters null groups. | **Stable**: Fresh `C0` student reset per iterative distillation round, deterministic cross-DB shuffling (`shuffle_dataset=true`), `min_reward_std=0.15`, bounded log-ratio clipping (`2.0`). | **AskTheDatabase leads**: Empirically verified monotonic compounding without entropy decay. |
 
 ---
 
@@ -278,7 +278,7 @@ SQL-Zero assumes that the complete database schema (DDL + foreign keys + 3 sampl
 * While this assumption holds on academic benchmarks (Spider 1.0 databases averaging 3 to 5 tables), **it fails completely on enterprise systems** (such as Spider 2.0-DBT, Pagila, or AdventureWorks), where schemas span 20 to 80+ tables and hundreds of columns.
 * In enterprise environments, injecting full DDL exceeds context windows, causes catastrophic attention diffusion, and destroys model performance.
 
-AskTheDatabase treats database querying as an **interactive POMDP** via its [`DatabaseToolRegistry`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/ask_the_database/tools/database_tools.py):
+AskTheDatabase treats database querying as an **interactive POMDP** via its [`DatabaseToolRegistry`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/src/ask_the_database/agent/tool_registry.py):
 1. `inspect_schema`: Interrogates table catalogs on demand.
 2. `sample_data`: Inspects distinct values and distributions.
 3. `execute_sql`: Issues exploratory and candidate queries in a hermetic SQLite sandbox.
@@ -299,7 +299,7 @@ AskTheDatabase introduces **Compound Test-Time Scaling**:
 Evaluating policy checkpoints in SQL-Zero requires running distributed evaluation across 1,534 BIRD or 2,147 Spider examples, consuming hours of GPU compute per checkpoint.
 
 AskTheDatabase provides the **Zero-Budget Evaluation Micro-Harness**:
-* An in-memory, deterministic diagnostic engine that completes in **126.8 milliseconds on CPU**.
+* An in-memory, deterministic diagnostic engine covering 35 golden SQL error-trap cases that completes in **~24 milliseconds on CPU** (originally 126.8 ms prior to optimization).
 * Demonstrates **perfect rank correlation ($\rho = 1.000$)** with full-benchmark Spider test suites.
 * Allows instantaneous regression detection and rapid hyperparameter gating before dispatching jobs to expensive GPU clusters.
 
@@ -309,95 +309,108 @@ AskTheDatabase provides the **Zero-Budget Evaluation Micro-Harness**:
 
 While SQL-Zero's unguided self-play loop is unsuitable as a replacement for AskTheDatabase's core alignment engine, **its Challenger mechanics offer extraordinary value for addressing our biggest remaining frontier: Training on Enterprise Schemas without Labels.**
 
-### The Problem: The Enterprise Schema Annotation Void
-In our recent empirical evaluation on Spider 2.0-SQLite:
-* Baseline Harness-Zero GRPO achieved $0.00\%$ EX and $14.07\%$ VA.
-* DAPO Enterprise achieved $0.00\%$ EX and $11.85\%$ VA.
-* GSPO Enterprise achieved $0.74\%$ EX and $14.07\%$ VA.
+### The Problem: The Enterprise Schema Annotation Void (Updated with Phase 5B Live Spider 2.0-SQLite Results)
+In our controlled empirical evaluation on **Spider 2.0-SQLite (`N = 135` enterprise tasks, all models trained strictly on Spider 1.0)**:
 
-As established in our feasibility study on HarnessSQL, the primary reason for this bottleneck is that **the models were trained on Spider 1.0 (academic schemas with 3–5 tables) and evaluated zero-shot on Spider 2.0 (enterprise schemas with 20–80+ tables)**.
+| Model (Zero-Shot on Spider 2.0-SQLite, $N = 135$) | `TS` / `EX` | Valid SQL Rate (`VA`) | Takeaway |
+| :--- | :---: | :---: | :--- |
+| Earlier Harness-Zero GRPO Baseline | 0.00% | 14.07% | Failed both schema navigation & SQL validity |
+| Earlier DAPO Enterprise | 0.00% | 11.85% | Failed both schema navigation & SQL validity |
+| Earlier GSPO Enterprise | 0.74% | 14.07% | Marginal single-task solve (`1 / 135`) |
+| **Phase 5B `c6_iter_r2_grpd`** (`70.02%` Spider 1.0) | **2.96%** *(4×)* | **64.44%** *(+50.37 pp, 4.6×)* | **Strong interactive SQL validity; wide semantic enterprise gap** |
 
-However, **there are no large-scale human-annotated training datasets for Spider 2.0-DBT**. Human annotation of multi-table enterprise dbt models is financially prohibitive.
+This live measurement sharpens the exact research opportunity:
+* **Interactive schema navigation and dialect-valid SQL generation already transferred strongly** (`VA` jumped from `14.07%` to **`64.44%`**, executing `87 / 135` enterprise queries cleanly).
+* However, exact execution accuracy remains at **`2.96%` (`4 / 135`)** because the policy has only ever trained on 3–5 table Spider 1.0 tasks—never on 20–80+ table enterprise dbt schemas with multi-CTE analytical business logic.
+* Crucially, **`64.44% VA` makes `c6_iter_r2_grpd` a viable, high-yield Challenger seed**: unlike earlier `14% VA` models (which would waste ~86% of Challenger proposals on broken SQL), `c6_iter_r2_grpd` can already emit executable enterprise SQL across multi-turn inspections—it simply lacks labeled enterprise training tasks.
 
-### The Solution: The Adversarial Enterprise Challenger Engine
-We can adapt SQL-Zero's Challenger mechanism into an **autonomous synthetic task generator over the 49 Spider 2.0-DBT databases** that we integrated via [`scripts/download_spider2_dbt.py`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/scripts/download_spider2_dbt.py).
+### The Solution: Adversarial Enterprise Challenger + Iterative Privileged GRPD (`C6-Iter`)
+We adapt SQL-Zero's Challenger mechanism into an **offline autonomous synthetic task generator over the 49 Spider 2.0-DBT databases** ([`scripts/download_spider2_dbt.py`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/scripts/download_spider2_dbt.py), [`scripts/convert_spider2_dbt.py`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/scripts/convert_spider2_dbt.py)), feeding directly into our **Phase 5B Iterative Privileged GRPD** trainer rather than pure DAPO/GSPO.
 
 ```mermaid
 flowchart LR
     subgraph EnterpriseDB ["Unlabeled Enterprise Databases"]
-        DBT["49 Spider 2.0-DBT SQLite DBs<br>(data/raw/spider2_dbt/)"]
+        DBT["49 Spider 2.0-DBT SQLite DBs<br>(~16 GB across 49 enterprise schemas)"]
     end
 
-    subgraph ChallengerGen ["SQL-Zero Adapted Challenger"]
-        DBT --> SchemaExtract["Catalog & Relationship Extraction"]
-        SchemaExtract --> SQLFirstGen["SQL-First Generator<br>(Targeting Complex Joins & CTEs)"]
+    subgraph ChallengerGen ["Protocol-Aligned Challenger (Seed: c6_iter_r2_grpd)"]
+        DBT --> SchemaExtract["Catalog & FK Subgraph Sampling"]
+        SchemaExtract --> SQLFirstGen["SQL-First Generator<br>(CTEs, Window Fns, Multi-Joins)"]
         SQLFirstGen --> TempDedup["Masked-SQL Template Deduplicator<br>(rho = lambda * |c| / |B|)"]
     end
 
-    subgraph VerificationGate ["AskTheDatabase Verifier & Reviewer"]
-        TempDedup --> DiffGate["Difficulty Gate d(k)<br>Peaks at k=1 of n=5 Solver Rollouts"]
-        DiffGate --> MutVerif["Test-Suite Mutation Equivalence (R_TS)<br>(Eliminate Spurious Matches)"]
+    subgraph VerificationGate ["Scale-Safe Verification & Filtering"]
+        TempDedup --> NonTriv["Execution Non-Triviality + AST Guard<br>(Non-Empty, Non-Constant, Read-Only)"]
+        NonTriv --> DiffGate["Difficulty Gate d(k)<br>Peaks at k=1 of n=5 Rollouts<br>(Rejects Ambiguous k=0 & Trivial k=5)"]
+        DiffGate --> MutVerif["Bounded-Slice Mutation R_TS<br>(In-Memory <=2,000-Row Table Clones)"]
         MutVerif --> ProceduralAudit["Harness-Zero Reviewer (K_SQL)<br>(Audit Multi-Turn Solvability)"]
     end
 
-    subgraph TrainingOutput ["High-Value Training Corpus"]
-        ProceduralAudit --> EnterpriseDataset["Admitted Enterprise Training Corpus<br>(Zero Human Labels Needed!)"]
+    subgraph TrainingOutput ["Phase 5B-Powered Enterprise RLVR"]
+        ProceduralAudit --> ShuffledMix["Shuffled 49-DBT + Spider 1.0 Mix<br>(shuffle_dataset=true, min_reward_std=0.15)"]
+        ShuffledMix --> PrivGRPD["Iterative Privileged GRPD (C6-Iter)<br>(Gold-Subgraph DDL <=2,500 tok + Aligned 7B Teacher)"]
     end
 ```
 
-### Key Enhancements to Remedy SQL-Zero's Pathologies
-When porting SQL-Zero's Challenger to AskTheDatabase, we will implement four critical safeguards to prevent the pathologies identified in Section 2:
+### Key Safeguards & Post-Phase-5B Architectural Upgrades (v2.0.0)
+Integrating our live Phase 5A & Phase 5B empirical discoveries resolves both SQL-Zero's pathologies and enterprise scaling constraints via **six mandatory safeguards**:
 
-1. **Entropy Floor & Base KL Anchor**:
-   To prevent policy entropy collapse ($0.34 \to 0.06$), we will enforce an explicit entropy bonus floor $\beta_{\mathcal{H}} \mathcal{H}(\pi) \ge 0.20$ and an adaptive KL penalty against the base model during challenger updates.
-2. **Mutation Equivalence Verification**:
-   Replace SQL-Zero's fragile single-state multiset equality with AskTheDatabase's **Test-Suite Mutation Engine**, ensuring every admitted candidate gold query is verified across perturbed database states.
-3. **Multi-Turn Decomposition**:
-   Rather than generating monolithic single-turn DDL prompts, the challenger will synthesize tasks for the multi-turn [`DatabaseToolRegistry`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/ask_the_database/tools/database_tools.py), generating tasks that explicitly require catalog inspection, schema discovery, and data sampling.
-4. **Curriculum Mixing (Avoid Transfer Erosion)**:
-   To prevent 7B catastrophic forgetting (-2.5 points on transfer), the generator will interleave synthetic enterprise queries with academic anchor queries from Spider 1.0.
+1. **Iterative Privileged GRPD with Gold-Subgraph DDL Extraction (Replaces Pure DAPO/GSPO)**:
+   Because the Challenger generates `s_gold` *first*, we extract **only the tables referenced in `s_gold` via `sqlglot` AST parsing** as the privileged DDL context for [`PrivilegedSchemaTeacher`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/src/ask_the_database/training/privileged_teacher.py). This keeps teacher context cleanly inside `max_ddl_tokens = 2500` even on 80-table Spider 2.0-DBT schemas while the student remains strictly unprivileged and explores via multi-turn tools.
+2. **Protocol-Aligned Seed & Self-Teacher Prerequisite ($\pi_T$ Aligned and $\pi_T > \pi_\theta$)**:
+   Phase 5B proved that distilling from an unaligned external 14B model collapsed accuracy to `54.16% TS`, whereas a protocol-aligned 7B iterative self-teacher reached **`70.02% TS`** (`98.37%` parity). Both the Challenger and the frozen Privileged Teacher MUST be initialized from **`models/rlvr/c6_iter_r2_grpd`** (never from an unaligned base model).
+3. **Fresh-Student Iterative Reset + Cross-DB Shuffling + `min_reward_std = 0.15` (Replaces Ad-Hoc Entropy Floor)**:
+   Phase 5B demonstrated that resetting the trainable student (`default`) to `C0` each round while promoting the frozen privileged teacher eliminates SQL-Zero's entropy collapse ($0.34 \to 0.06$) and compounds monotonically (`68.47% -> 69.54% -> 70.02%`). In addition, Phase 5A proved two mandatory training invariants in [`scripts/train_rlvr.py`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/scripts/train_rlvr.py):
+   - **Deterministic cross-database shuffling (`shuffle_dataset: true`)** across all 49 DBT databases (interleaved with Spider 1.0 anchor tasks) to prevent per-database memorization and 7B transfer erosion.
+   - **Turn-penalty advantage floor (`min_reward_std: 0.15`)** and **bounded distillation scaling (`weight: 0.2`, `log_ratio_clip: 2.0`)** to prevent `-0.05` step-penalty jitter from punishing `inspect_schema`.
+4. **Scale-Safe Bounded-Slice Mutation Equivalence ($\mathcal{R}_{\text{TS}}$)**:
+   Because the 49 Spider 2.0-DBT SQLite files total `~16 GB` (~330 MB average per DB), cloning and mutating $K = 4$ full database copies per raw Challenger proposal is computationally prohibitive. Instead, we run fast execution non-triviality checks (non-empty, non-constant, read-only `sqlglot` AST validation) + Masked-Template Deduplication first, and apply **Test-Suite Mutation Equivalence ($\mathcal{R}_{\text{TS}}$) on bounded in-memory table-slice clones** (copying only tables referenced in `s_gold`, stratified-capped at $\le 2{,}000$ rows) exclusively to admitted deduplicated candidates.
+5. **Offline Difficulty Gate $d(k)$ Semantics Under GRPD**:
+   While GRPD can still extract token gradients on $k = 0$ rollouts during online training, retaining SQL-Zero's $d(k)$ gate peaking at $k = 1$ (rejecting $k = 0$ and $k = 5$) during **offline Challenger synthesis** remains essential: on synthetic data, $k = 0$ typically signals an *ambiguous or unanswerable* generated question rather than a merely hard task.
+6. **Multi-Turn Decomposition & Sub-Second Regression Gating**:
+   Synthesized tasks target the 4-tool interactive [`DatabaseToolRegistry`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/src/ask_the_database/agent/tool_registry.py), and every enterprise training round is gated by the ~24 ms **Zero-Budget Micro-Harness (`make smoke-eval`)** plus a Spider 1.0 Dev retention check (`>= 68.5% TS`) to guarantee zero catastrophic forgetting.
 
 ---
 
-## 6. Execution Roadmap: Phased Integration
+## 6. Execution Roadmap: Phased Integration (v2.0.0)
 
 ```mermaid
 flowchart TD
-    Phase1["Phase 1: Masked-Template Deduplicator & Difficulty Gating Module<br>(ask_the_database/synthesis/challenger_gate.py)"]
-    Phase2["Phase 2: Enterprise Schema Task Synthesis for Spider 2.0-DBT<br>(scripts/synthesize_enterprise_tasks.py)"]
-    Phase3["Phase 3: Hybrid RLVR Enterprise Training with DAPO/GSPO<br>(configs/training/sql_zero_enterprise.yaml)"]
-    Phase4["Phase 4: Scientific Synthesis & Paper Positioning<br>(papers/draft/main.tex)"]
+    Phase1["Phase 1: Masked-Template Deduplicator, Gold-Subgraph DDL Extractor & Difficulty Gate<br>(src/ask_the_database/synthesis/)"]
+    Phase2["Phase 2: Offline Enterprise Task Synthesizer over 49 Spider 2.0-DBT DBs<br>(scripts/synthesize_enterprise_tasks.py)"]
+    Phase3["Phase 3: Enterprise Iterative Privileged GRPD Training (C6-Iter + Spider 1.0 Mix)<br>(configs/training/enterprise_grpd.yaml + scripts/train_rlvr.py)"]
+    Phase4["Phase 4: Spider 2.0-SQLite Evaluation, Transfer Gate & Paper Synthesis<br>(make evaluate-spider2 + papers/draft/main.tex)"]
 
     Phase1 --> Phase2
     Phase2 --> Phase3
     Phase3 --> Phase4
 ```
 
-### Phase 1: Masked-Template Deduplication & Difficulty Gating Module
-* **Objective**: Implement standalone modules for canonicalizing SQL into masked templates and evaluating solver-relative difficulty.
+### Phase 1: Masked-Template Deduplication, Gold-Subgraph DDL Extraction & Difficulty Gating
+* **Objective**: Implement standalone synthesis & filtering primitives under `src/ask_the_database/synthesis/`.
 * **Deliverables**:
-  * Create `ask_the_database/synthesis/sql_template_masker.py`: Canonicalizes SQL ASTs by replacing table names, column names, string literals, and numeric constants with generic tokens (`<TAB>`, `<COL>`, `<LIT>`), providing fast clustering for repetition penalty $\rho = \lambda |c| / |B|$.
-  * Create `ask_the_database/synthesis/difficulty_gate.py`: Implements $d(k)$ evaluation over $n=5$ solver rollouts, strictly enforcing the peak at $k=1$.
+  * `src/ask_the_database/synthesis/sql_template_masker.py`: Canonicalizes SQL ASTs via `sqlglot` by replacing table/column identifiers and literals with generic placeholders (`<TAB>`, `<COL>`, `<LIT>`) for repetition penalty $\rho = \lambda |c| / |B|$ and extracts the exact set of referenced tables for **Gold-Subgraph DDL** construction.
+  * `src/ask_the_database/synthesis/difficulty_gate.py`: Implements $d(k)$ evaluation over $n = 5$ rollouts from `models/rlvr/c6_iter_r2_grpd`, peaking at $k = 1$ and filtering ambiguous $k = 0$ / trivial $k = 5$ tasks.
   * Unit tests in `tests/unit/test_challenger_mechanics.py`.
 
-### Phase 2: Autonomous Enterprise Task Synthesizer
-* **Objective**: Build an offline synthesis pipeline that queries the 49 Spider 2.0-DBT SQLite databases to generate high-difficulty Text-to-SQL tasks.
+### Phase 2: Offline Enterprise Task Synthesizer (49 Spider 2.0-DBT Databases)
+* **Objective**: Build a single-GPU offline synthesis pipeline over the converted Spider 2.0-DBT SQLite databases (`data/databases/` / `spider2_dbt`).
 * **Deliverables**:
-  * Create `scripts/synthesize_enterprise_tasks.py`: Iterates through `data/raw/spider2_dbt/*.sqlite`, queries SQLite catalogs, generates candidate SQL-first queries, filters out empty result sets, applies masked-template deduplication, and scores difficulty against our current baseline checkpoint.
-  * Integration with Test-Suite Mutation Equivalence to verify candidate correctness.
+  * `scripts/synthesize_enterprise_tasks.py`: Samples connected table subgraphs from the 49 DBT catalogs, prompts `c6_iter_r2_grpd` for SQL-first `(s_gold, q_NL)` pairs (targeting multi-table joins, CTEs, and window functions), filters empty/constant/unsafe queries, applies masked-template deduplication, scores $d(k)$, and verifies admitted candidates via **bounded-slice in-memory Mutation Equivalence ($\mathcal{R}_{\text{TS}}$)**.
+  * Persists each admitted task with its pre-extracted `gold_tables` list so `PrivilegedSchemaTeacher` injects compact gold-subgraph DDL ($\le 2{,}500$ tokens).
 
-### Phase 3: Hybrid Enterprise RLVR Training
-* **Objective**: Train our multi-turn agent on the newly synthesized enterprise task distribution using our DAPO and GSPO policy optimization trainers.
+### Phase 3: Enterprise Iterative Privileged GRPD Training (`C6-Iter` + Curriculum Mix)
+* **Objective**: Train our multi-turn 7B agent on a deterministically shuffled curriculum mixing synthesized Spider 2.0-DBT tasks with Spider 1.0 anchors using our validated **Iterative Privileged GRPD** engine ([`scripts/train_rlvr.py`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/scripts/train_rlvr.py) + [`TRLGRPOAdapter`](file:///Users/christiancontrerascampana/Desktop/GitHub/text-to-sql/ask-the-database/src/ask_the_database/training/adapters/trl_grpo.py)).
 * **Deliverables**:
-  * Hydra configuration `configs/training/enterprise_self_synthesized.yaml`.
-  * Integration with entropy-regularized loss in `ask_the_database/training/trainer.py` to prevent mode collapse.
-  * Validation on Spider 2.0-SQLite benchmark.
+  * Hydra configuration `configs/training/enterprise_grpd.yaml` (`algorithm: grpd`, `teacher_adapter_path: models/rlvr/c6_iter_r2_grpd`, `privileged_schema: true`, `shuffle_dataset: true`, `min_reward_std: 0.15`, `weight: 0.2`, `log_ratio_clip: 2.0`).
+  * Optional `gold_tables` filtering in `PrivilegedSchemaTeacher.extract_schema_ddl()` for compact enterprise Oracle DDL injection.
+  * Validation on Spider 2.0-SQLite (`make evaluate-spider2`, targeting significant lift above the `2.96% EX / 64.44% VA` baseline) + Spider 1.0 Dev retention gate (`>= 68.5% TS`) + `make smoke-eval` (`35/35`).
 
 ### Phase 4: White Paper Synthesis & Architectural Positioning
-* **Objective**: Update the scientific white paper (`papers/draft/main.tex`) to position AskTheDatabase relative to SQL-Zero and HarnessSQL.
+* **Objective**: Update the scientific white paper (`papers/draft/main.tex`) to position AskTheDatabase's unified stack (Harness-Zero + Iterative Privileged GRPD + SQL-Zero Enterprise Synthesizer + Compound Verification) relative to SQL-Zero and HarnessSQL.
 * **Deliverables**:
-  * Expand Section 2 (Related Work) with a dedicated treatment of zero-annotation self-play (SQL-Zero) vs. procedural distillation (Harness-Zero).
-  * Document the mathematical complementarity of difficulty gating and mutation-verified rewards.
+  * Expand Section 2 (Related Work) with zero-annotation self-play (SQL-Zero) vs. procedural distillation (Harness-Zero) + Iterative Privileged GRPD.
+  * Report controlled Spider 2.0-SQLite enterprise scaling gains alongside Spider 1.0 retention.
 
 ---
 
