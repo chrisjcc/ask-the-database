@@ -1,10 +1,10 @@
 # Phase 5 Live Neural Empirical Results: 7-Condition OPDVR / GRPD Study
 
-**Date**: 2026-12-16  
+**Date**: 2026-12-19 (Phase 5A & Phase 5B Completed)  
 **Benchmark**: Spider 1.0 Development Split (`1,034` queries across `20` unseen SQLite databases)  
 **Backbone**: `Qwen/Qwen2.5-Coder-7B-Instruct` (`bfloat16`, PEFT LoRA `r=16, alpha=32, dropout=0.05`)  
-**Hardware**: Single NVIDIA RTX A6000 (48 GB VRAM)  
-**Phase 5A Teacher Regime**: Dual-Adapter Weight-Shared Frozen SFT Reference Teacher (`teacher_sft` = `models/sft/c0_harness_zero`, `47.10% TS`)
+**Hardware**: Single NVIDIA RTX A6000 (48 GB VRAM) for Track A; Dual NVIDIA RTX A6000 (2×48 GB VRAM) for Track B  
+**Live Comparative Gate Status**: **PASSED** (`C6-Iter-R2`: **`70.02% TS / 73.89% EX / 95.16% VA`**, **`98.37%`** 14B scale parity)
 
 ---
 
@@ -85,13 +85,39 @@ The central finding of Phase 5A is **why unanchored `C1` (`68.47%`) outperforms 
 
 ---
 
-## 5. Next Phase (Phase 5B): Strong Privileged Teacher Comparison ($\pi_T > \pi_\theta$)
+## 5. Phase 5B: Strong Privileged Teacher Comparison — Complete 4-Teacher Ablation (`PASSED`)
 
-Phase 5A directly motivates testing GRPD with teachers strictly stronger than the student's operating policy ($\pi_T > \pi_\theta$) on a dedicated follow-up branch (`feat/opdvr-strong-privileged-teacher`) to compare two complementary paradigms against `C1 (68.47% TS)` and the `H4` parity gate (`≥ 69.76% TS`):
+To test the Phase 5A prerequisite ($\pi_T > \pi_\theta$) and isolate the independent roles of **protocol alignment** vs. **parameter scale**, we ran a controlled **4-teacher ablation** on Condition `C6` (Privileged Schema GRPD). Every run started from the exact same unprivileged 7B student checkpoint (`models/sft/c0_harness_zero`, `47.10% TS`) under the exact same 105-DB shuffled curriculum (`seed = 42`), `250` training steps, `G = 4` rollouts/prompt, `lr = 1.0e-5`, `weight = 0.2`, `log_ratio_clip = 2.0`, `min_reward_std = 0.15`, and Full Oracle DDL (`privileged_schema = true`), varying **only** the frozen teacher $\pi_T$:
 
-1. **Track A — Iterative Self-Distillation (`teacher_adapter_path: models/rlvr/c1_pure_grpo` + Oracle DDL)**:
-   - Replaces the `47.10%` `C0` SFT teacher adapter with the trained **`68.47%` `C1` RLVR adapter** augmented with full Oracle DDL on the same shared 7B backbone (~100 MB adapter overhead, zero duplicate base VRAM).
-2. **Track B — Cross-Scale External Privileged Teacher (`Qwen/Qwen2.5-Coder-14B-Instruct` + Oracle DDL)**:
-   - Evaluates an external frozen 14B privileged teacher (`share_base_model: false`, multi-GPU placement or quantized teacher scoring) supervising the unprivileged 7B student.
+| Privileged Teacher Regime ($\pi_T$ + Oracle DDL) | Size & Protocol Alignment | Test-Suite Acc (`TS`) | Execution Acc (`EX`) | Valid SQL (`VA`) | Recovery (`MRR`) | `H4` Parity (`71.18%`) | $\Delta$ `TS` vs. `C1` (`68.47%`) | Live Gate |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Track B: External `Qwen2.5-Coder-14B-Instruct`** (`c6_14b_grpd`) | 14B / **Unaligned** (no `<tool>` SFT) | 54.16% | 57.45% | 71.95% | **3.86%** | 76.09% | -14.31 pp | FAILED |
+| **Phase 5A: `7B C0 SFT`** (`c6_priv_grpd`, teacher `47.10%`) | 7B / Protocol-aligned, **Weak** | 61.51% | 65.57% | 83.66% | 1.40% | 86.41% | -6.96 pp | FAILED |
+| **Track A — R1: `7B C1 RL`** (`c6_iter_grpd`, teacher `68.47%`) | 7B / Aligned + Strong RL | 69.54% | 73.21% | 94.58% | 0.36% | 97.70% | **+1.07 pp** | Near-Pass (-3 q) |
+| **Track A — R2: `7B R1`** (`c6_iter_r2_grpd`, teacher `69.54%`) | 7B / Aligned + Iterative RL | **70.02%** | **73.89%** | **95.16%** | 0.00% | **98.37%** | **+1.55 pp** | **PASSED ✓** |
 
-*Phase 5B empirical results will be appended to this document upon completion.*
+*(Reference anchors on the same Spider 1.0 Dev $N = 1{,}034$ split: `C0 SFT Baseline = 47.10% TS / 49.71% EX / 68.67% VA`; `C1 Pure RLVR (GRPO) = 68.47% TS / 72.92% EX / 94.68% VA`.)*
+
+### 5.1 Finding 1 — Protocol Alignment Beats Raw Parameter Scale (`+15.86 pp TS`, `+23.21 pp VA`)
+
+Doubling teacher parameter count to `14B` **actively degraded** student performance when the external teacher was not SFT-aligned to our `<tool>` / `<final_answer>` XML protocol: `C6-14B` (`54.16% TS`, `71.95% VA`) fell **-7.35 pp below** even the weak 7B SFT teacher (`61.51%`), **-14.31 pp below** Pure RLVR (`68.47%`), and **-15.86 pp below** Iterative 7B Round 2 (`70.02%`).
+
+Live distillation telemetry exposed the exact mechanism:
+- Raw `Qwen/Qwen2.5-Coder-14B-Instruct` scored student multi-turn XML trajectories at **`LogRatio ≈ -0.65 to -1.21`** nats/token.
+- Under sign-aligned ReLU gating, winning trajectories had ~65% of tokens silenced (`T1 Conf ≈ 0.65`), while failing trajectories received heavy negative penalties across valid XML tool-call syntax (`T2 Conf ≈ 0.25`)—eroding single-pass execution reliability (`VA: 71.95%`) and forcing frequent multi-turn error-recovery retries (`MRR: 3.86%`).
+- **Implication**: An external cross-scale teacher requires **Harness-Zero SFT alignment** on the interactive tool grammar before serving as a well-calibrated token-level OPDVR / GRPD teacher.
+
+### 5.2 Finding 2 — Policy Strength Monotonically Drives Distillation Gain (`61.51%` $\to$ `69.54%` $\to$ `70.02%`)
+
+Holding protocol alignment constant (all 7B Harness-Zero-aligned adapters on the shared base model with ~100 MB adapter overhead), upgrading teacher strength monotonically lifted every evaluation metric:
+- **Phase 5A (`C0 47.10%` + DDL)**: `61.51% TS / 65.57% EX / 83.66% VA` (`86.41%` parity).
+- **Track A Round 1 (`C1 68.47%` + DDL)**: **`69.54% TS / 73.21% EX / 94.58% VA`** (`97.70%` parity — surpassing its own `C1` teacher by **+1.07 pp TS** at inference time without Oracle DDL, just 3 queries shy of `H4`).
+- **Track A Round 2 (`R1 69.54%` + DDL)**: **`70.02% TS / 73.89% EX / 95.16% VA`** (`724 / 1,034` solved — **+1.55 pp TS**, **+0.97 pp EX**, and **+0.48 pp VA** above Pure RLVR `C1`, **+8.51 pp TS** above Phase 5A `C6`, and **+22.92 pp TS** above `C0`).
+
+Live `make compare-opdvr ARGS="--c6-eval-file results/eval_c6_iter_r2.json"` adjudicated **`STATUS: PASSED`** across all four hypotheses (**`H1`–`H4`**, with **`H4 = 70.02% / 71.18% = 98.37% >= 98.0%`**).
+
+### 5.3 Headline Scientific Conclusion
+
+> **Multi-turn on-policy token distillation (GRPD) requires a teacher that is both *protocol-aligned* (trained on the exact interactive tool-use grammar) AND *strictly stronger* than the student ($\pi_T(\cdot \mid \text{DDL}) > \pi_\theta(\cdot)$).**
+>
+> When both prerequisites are met via **Iterative Privileged Self-Distillation (Track A, Round 2)** on a **single 7B GPU** (~100 MB shared-base LoRA adapter), GRPD surpasses unanchored Pure RLVR (`C1`) across every metric (**`70.02% TS`**, **`73.89% EX`**, **`95.16% VA`**), outperforms an unaligned 2× larger 14B teacher by **+15.86 pp TS**, and **PASSES all 4 Phase 5 scientific hypotheses (`H1`–`H4`, `98.37%` 14B scale parity)** without requiring a 14B model at training or inference time.
