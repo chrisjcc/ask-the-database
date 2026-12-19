@@ -38,8 +38,12 @@ shuffle_dataset: true      # Deterministically shuffle Spider train.jsonl across
 distillation:
   enabled: true
   teacher_model_name_or_path: "Qwen/Qwen2.5-Coder-7B-Instruct"
+  teacher_adapter_path: null # Optional LoRA checkpoint for Track A iterative self-distillation (e.g. models/rlvr/c1_pure_grpo)
+  teacher_device: "auto"     # External teacher device when share_base_model=false ("auto" -> cuda:1 if >=2 GPUs else cuda:0)
+  teacher_load_in_4bit: false # Optional NF4 4-bit quantization for single-GPU external 14B teacher
+  teacher_load_in_8bit: false # Optional INT8 quantization for external teacher
   share_base_model: true   # Dual-adapter shared base: frozen "teacher_sft" + trainable "default" (~100 MB overhead)
-  privileged_schema: false # Enabled explicitly for Condition C6 (train-c6-priv-grpd)
+  privileged_schema: false # Enabled explicitly for Condition C6 (train-c6-priv-grpd / train-c6-iter-grpd / train-c6-14b-grpd)
   gating_mode: "relu"      # Options: "none" (vanilla OPD), "relu" (OPDVR/GRPD), "inverse"
   weight: 0.2              # Relative weight scaling token-level distillation alongside GRPO surrogate
   log_ratio_clip: 2.0      # Symmetric clamp on (log pi_T - log pi_theta) to prevent outlier token spikes

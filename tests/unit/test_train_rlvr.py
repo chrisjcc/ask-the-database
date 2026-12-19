@@ -431,3 +431,357 @@ def test_rlvr_deterministic_dataset_shuffling_mixes_databases(
     run_rlvr_training(cfg)
     # Without shuffling, all 12 steps would only hit 'db_a'; with shuffling, multiple DBs appear
     assert len(set(seen_dbs)) >= 2
+
+
+def test_grpo_training_config_parses_phase5b_teacher_fields() -> None:
+    """Verify GRPOTrainingConfig parses Track A (teacher_adapter_path) and Track B (external 14B) fields."""
+    from ask_the_database.training.adapters.trl_grpo import GRPOTrainingConfig
+
+    cfg_track_a = OmegaConf.create(
+        {
+            "training": {
+                "algorithm": "grpd",
+                "distillation": {
+                    "enabled": True,
+                    "share_base_model": True,
+                    "teacher_adapter_path": "models/rlvr/c1_pure_grpo",
+                    "privileged_schema": True,
+                    "gating_mode": "relu",
+                },
+            }
+        }
+    )
+    parsed_a = GRPOTrainingConfig.from_dict_config(cfg_track_a)
+    assert parsed_a.share_base_model is True
+    assert parsed_a.teacher_adapter_path == "models/rlvr/c1_pure_grpo"
+    assert parsed_a.privileged_schema is True
+
+    cfg_track_b = OmegaConf.create(
+        {
+            "training": {
+                "algorithm": "grpd",
+                "distillation": {
+                    "enabled": True,
+                    "share_base_model": False,
+                    "teacher_model_name_or_path": "Qwen/Qwen2.5-Coder-14B-Instruct",
+                    "teacher_adapter_path": "null",
+                    "teacher_device": "cuda:1",
+                    "teacher_load_in_4bit": True,
+                    "teacher_load_in_8bit": False,
+                    "privileged_schema": True,
+                },
+            }
+        }
+    )
+    parsed_b = GRPOTrainingConfig.from_dict_config(cfg_track_b)
+    assert parsed_b.share_base_model is False
+    assert parsed_b.teacher_model_name_or_path == "Qwen/Qwen2.5-Coder-14B-Instruct"
+    assert parsed_b.teacher_adapter_path is None
+    assert parsed_b.teacher_device == "cuda:1"
+    assert parsed_b.teacher_load_in_4bit is True
+    assert parsed_b.teacher_load_in_8bit is False
+
+
+def test_rlvr_track_a_explicit_teacher_adapter_path_loads_and_trains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Track A loads explicit teacher_adapter_path (e.g. C1), keeps it frozen, and updates student."""
+    import sqlite3
+    from types import SimpleNamespace
+
+    import torch
+    import torch.nn as nn
+
+    import scripts.train_rlvr as train_rlvr_mod
+
+    db_path = tmp_path / "mini.sqlite"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE users (id INT PRIMARY KEY, name TEXT);")
+    conn.execute("INSERT INTO users VALUES (1, 'Alice'), (2, 'Bob');")
+    conn.close()
+
+    processed_dir = tmp_path / "processed"
+    processed_dir.mkdir(parents=True, exist_ok=True)
+    (processed_dir / "train.jsonl").write_text(
+        '{"question": "List user names", "gold_sql": "SELECT name FROM users;", '
+        f'"db_id": "mini", "db_path": "{db_path}"}}\n',
+        encoding="utf-8",
+    )
+
+    # Fake C1 RLVR adapter directory on disk
+    c1_adapter_dir = tmp_path / "c1_pure_grpo"
+    c1_adapter_dir.mkdir(parents=True, exist_ok=True)
+    (c1_adapter_dir / "adapter_config.json").write_text('{"r": 16}', encoding="utf-8")
+
+    class MiniTok:
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            return [(abs(hash(tok)) % 60) + 1 for tok in text.split()] or [1]
+
+        def save_pretrained(self, out_dir: Path) -> None:
+            (Path(out_dir) / "tokenizer_config.json").write_text("{}", encoding="utf-8")
+
+    class DualAdapterMiniLM(nn.Module):
+        def __init__(self, vocab_size: int = 64, d_model: int = 16) -> None:
+            super().__init__()
+            self.peft_config = {"default": {}}
+            self.active_adapter = "default"
+            self.loaded_adapters: list[tuple[str, str, bool]] = []
+            self.emb = nn.Embedding(vocab_size, d_model)
+            self.base_proj = nn.Linear(d_model, vocab_size)
+            self.lora_default = nn.Linear(d_model, vocab_size, bias=False)
+            self.lora_teacher_sft = nn.Linear(d_model, vocab_size, bias=False)
+            for p in self.emb.parameters():
+                p.requires_grad = False
+            for p in self.base_proj.parameters():
+                p.requires_grad = False
+            nn.init.normal_(self.lora_default.weight, std=0.05)
+            nn.init.normal_(self.lora_teacher_sft.weight, std=0.08)
+            self.lora_default.weight.requires_grad = False
+            self.lora_teacher_sft.weight.requires_grad = False
+
+        def load_adapter(self, path: str, adapter_name: str, is_trainable: bool = False) -> None:
+            self.loaded_adapters.append((path, adapter_name, is_trainable))
+            self.peft_config[adapter_name] = {}
+
+        def set_adapter(self, adapter_name: str) -> None:
+            self.active_adapter = adapter_name
+
+        def forward(
+            self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None
+        ) -> SimpleNamespace:
+            h = self.emb(input_ids)
+            h_ctx = torch.cumsum(h, dim=1) / torch.arange(
+                1, h.shape[1] + 1, device=h.device, dtype=h.dtype
+            ).view(1, -1, 1)
+            adapter_head = (
+                self.lora_teacher_sft if self.active_adapter == "teacher_sft" else self.lora_default
+            )
+            return SimpleNamespace(logits=self.base_proj(h_ctx) + adapter_head(h_ctx))
+
+        def save_pretrained(
+            self, out_dir: Path, selected_adapters: list[str] | None = None
+        ) -> None:
+            (Path(out_dir) / "adapter_config.json").write_text("{}", encoding="utf-8")
+            (Path(out_dir) / "adapter_model.safetensors").write_bytes(b"weights")
+
+    model = DualAdapterMiniLM()
+    init_student = model.lora_default.weight.detach().clone()
+    init_teacher = model.lora_teacher_sft.weight.detach().clone()
+    rollout_n = {"i": 0}
+
+    class FakePipeline:
+        def __init__(self, *args, **kwargs) -> None:  # type: ignore[no-untyped-def]
+            self.model = model
+            self.tokenizer = MiniTok()
+
+        def generate_step(self, *args, **kwargs) -> str:  # type: ignore[no-untyped-def]
+            idx = rollout_n["i"]
+            rollout_n["i"] += 1
+            if idx % 2 == 0:
+                return "<final_answer>SELECT name FROM users;</final_answer>"
+            return "<final_answer>SELECT id FROM nonexistent_table;</final_answer>"
+
+    monkeypatch.setattr(train_rlvr_mod, "NL2SQLPipeline", FakePipeline)
+
+    out_dir = tmp_path / "out_track_a"
+    cfg = OmegaConf.create(
+        {
+            "paths": {"processed_dir": str(processed_dir)},
+            "training": {
+                "algorithm": "grpd",
+                "output_dir": str(out_dir),
+                "num_rollouts_per_prompt": 4,
+                "max_turns": 2,
+                "max_steps": 1,
+                "save_steps": 1,
+                "logging_steps": 1,
+                "learning_rate": 1e-2,
+                "dry_run": False,
+                "report_to": "none",
+                "distillation": {
+                    "enabled": True,
+                    "share_base_model": True,
+                    "teacher_adapter_path": str(c1_adapter_dir),
+                    "privileged_schema": True,
+                    "gating_mode": "relu",
+                },
+            },
+            "reward": {"float_tolerance": 0.0001, "use_test_suite": False},
+        }
+    )
+
+    telemetry = run_rlvr_training(cfg)
+    assert telemetry["status"] == "training_completed"
+    # Verify C1 adapter was explicitly loaded as frozen teacher_sft
+    assert model.loaded_adapters == [(str(c1_adapter_dir), "teacher_sft", False)]
+    assert model.lora_teacher_sft.weight.requires_grad is False
+    assert torch.allclose(init_teacher, model.lora_teacher_sft.weight.detach())
+    assert not torch.allclose(init_student, model.lora_default.weight.detach())
+    assert "mean_log_ratio" in telemetry["last_step_metrics"]
+
+
+def test_rlvr_track_a_missing_teacher_adapter_path_raises(tmp_path: Path) -> None:
+    """Verify nonexistent explicit teacher_adapter_path fails loudly instead of falling back to C0."""
+    processed_dir = tmp_path / "processed"
+    processed_dir.mkdir(parents=True, exist_ok=True)
+    cfg = OmegaConf.create(
+        {
+            "paths": {"processed_dir": str(processed_dir)},
+            "training": {
+                "algorithm": "grpd",
+                "output_dir": str(tmp_path / "out_missing_teacher"),
+                "max_steps": 1,
+                "dry_run": False,
+                "report_to": "none",
+                "distillation": {
+                    "enabled": True,
+                    "share_base_model": True,
+                    "teacher_adapter_path": str(tmp_path / "does_not_exist"),
+                    "privileged_schema": True,
+                },
+            },
+        }
+    )
+    with pytest.raises(FileNotFoundError, match="teacher_adapter_path"):
+        run_rlvr_training(cfg)
+
+
+def test_rlvr_track_b_external_14b_teacher_trains_student_and_keeps_teacher_frozen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Track B (share_base_model=False) loads external frozen teacher and updates student LoRA."""
+    import sqlite3
+    from types import SimpleNamespace
+
+    import torch
+    import torch.nn as nn
+
+    import scripts.train_rlvr as train_rlvr_mod
+
+    db_path = tmp_path / "mini.sqlite"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE users (id INT PRIMARY KEY, name TEXT);")
+    conn.execute("INSERT INTO users VALUES (1, 'Alice'), (2, 'Bob');")
+    conn.close()
+
+    processed_dir = tmp_path / "processed"
+    processed_dir.mkdir(parents=True, exist_ok=True)
+    (processed_dir / "train.jsonl").write_text(
+        '{"question": "List user names", "gold_sql": "SELECT name FROM users;", '
+        f'"db_id": "mini", "db_path": "{db_path}"}}\n',
+        encoding="utf-8",
+    )
+
+    class MiniTok:
+        vocab_size = 64
+
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            return [(abs(hash(tok)) % 60) + 1 for tok in text.split()] or [1]
+
+        def save_pretrained(self, out_dir: Path) -> None:
+            (Path(out_dir) / "tokenizer_config.json").write_text("{}", encoding="utf-8")
+
+    class StudentPeftLM(nn.Module):
+        def __init__(self, vocab_size: int = 64, d_model: int = 16) -> None:
+            super().__init__()
+            self.peft_config = {"default": {}}
+            self.emb = nn.Embedding(vocab_size, d_model)
+            self.base_proj = nn.Linear(d_model, vocab_size)
+            self.lora_B = nn.Linear(d_model, vocab_size, bias=False)
+            for p in self.emb.parameters():
+                p.requires_grad = False
+            for p in self.base_proj.parameters():
+                p.requires_grad = False
+            nn.init.normal_(self.lora_B.weight, std=0.05)
+            self.lora_B.weight.requires_grad = False
+
+        def forward(
+            self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None
+        ) -> SimpleNamespace:
+            h = self.emb(input_ids)
+            return SimpleNamespace(logits=self.base_proj(h) + self.lora_B(h))
+
+        def save_pretrained(self, out_dir: Path) -> None:
+            (Path(out_dir) / "adapter_config.json").write_text("{}", encoding="utf-8")
+            (Path(out_dir) / "adapter_model.safetensors").write_bytes(b"weights")
+
+    class ExternalTeacherLM(nn.Module):
+        def __init__(self, vocab_size: int = 64, d_model: int = 24) -> None:
+            super().__init__()
+            self.emb = nn.Embedding(vocab_size, d_model)
+            self.head = nn.Linear(d_model, vocab_size)
+            for p in self.parameters():
+                p.requires_grad = False
+
+        def forward(
+            self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None
+        ) -> SimpleNamespace:
+            h = self.emb(input_ids)
+            h_ctx = torch.cumsum(h, dim=1) / torch.arange(
+                1, h.shape[1] + 1, device=h.device, dtype=h.dtype
+            ).view(1, -1, 1)
+            return SimpleNamespace(logits=self.head(h_ctx))
+
+    student_model = StudentPeftLM()
+    init_student_lora = student_model.lora_B.weight.detach().clone()
+    ext_teacher = ExternalTeacherLM()
+    init_teacher_head = ext_teacher.head.weight.detach().clone()
+
+    loader_calls: list[dict[str, object]] = []
+
+    def fake_load_external_teacher(**kwargs: object) -> tuple[nn.Module, MiniTok, str]:
+        loader_calls.append(dict(kwargs))
+        return ext_teacher, MiniTok(), "cpu"
+
+    rollout_n = {"i": 0}
+
+    class FakePipeline:
+        def __init__(self, *args, **kwargs) -> None:  # type: ignore[no-untyped-def]
+            self.model = student_model
+            self.tokenizer = MiniTok()
+
+        def generate_step(self, *args, **kwargs) -> str:  # type: ignore[no-untyped-def]
+            idx = rollout_n["i"]
+            rollout_n["i"] += 1
+            if idx % 2 == 0:
+                return "<final_answer>SELECT name FROM users;</final_answer>"
+            return "<final_answer>SELECT id FROM nonexistent_table;</final_answer>"
+
+    monkeypatch.setattr(train_rlvr_mod, "NL2SQLPipeline", FakePipeline)
+    monkeypatch.setattr(train_rlvr_mod, "load_external_teacher_model", fake_load_external_teacher)
+
+    out_dir = tmp_path / "out_track_b"
+    cfg = OmegaConf.create(
+        {
+            "paths": {"processed_dir": str(processed_dir)},
+            "training": {
+                "algorithm": "grpd",
+                "output_dir": str(out_dir),
+                "num_rollouts_per_prompt": 4,
+                "max_turns": 2,
+                "max_steps": 1,
+                "save_steps": 1,
+                "logging_steps": 1,
+                "learning_rate": 1e-2,
+                "dry_run": False,
+                "report_to": "none",
+                "distillation": {
+                    "enabled": True,
+                    "share_base_model": False,
+                    "teacher_model_name_or_path": "Qwen/Qwen2.5-Coder-14B-Instruct",
+                    "teacher_device": "auto",
+                    "privileged_schema": True,
+                    "gating_mode": "relu",
+                },
+            },
+            "reward": {"float_tolerance": 0.0001, "use_test_suite": False},
+        }
+    )
+
+    telemetry = run_rlvr_training(cfg)
+    assert telemetry["status"] == "training_completed"
+    assert len(loader_calls) == 1
+    assert loader_calls[0]["model_name_or_path"] == "Qwen/Qwen2.5-Coder-14B-Instruct"
+    assert not torch.allclose(init_student_lora, student_model.lora_B.weight.detach())
+    assert torch.allclose(init_teacher_head, ext_teacher.head.weight.detach())
+    assert "mean_log_ratio" in telemetry["last_step_metrics"]

@@ -19,6 +19,10 @@ from ask_the_database.training.adapters.trl_grpo import (
     TRLGRPOAdapter,
     compute_group_normalized_rewards,
 )
+from ask_the_database.training.privileged_teacher import (
+    load_external_teacher_model,
+    resolve_external_teacher_device,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -279,9 +283,43 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                 gpu_id,
             )
 
-    logger.info("Initializing Agent Policy with model_path=%s", model_path)
+    # Validate explicit shared-base teacher_adapter_path early (never silently fall back to C0)
+    configured_teacher_adapter = adapter.grpo_config.teacher_adapter_path
+    if (
+        adapter.grpo_config.distillation_enabled
+        and adapter.grpo_config.share_base_model
+        and configured_teacher_adapter
+    ):
+        teacher_adapter_dir = Path(configured_teacher_adapter)
+        if not (
+            teacher_adapter_dir.is_dir() and (teacher_adapter_dir / "adapter_config.json").exists()
+        ):
+            raise FileNotFoundError(
+                f"Configured distillation.teacher_adapter_path '{configured_teacher_adapter}' "
+                "does not exist or is missing adapter_config.json."
+            )
+
+    # Pin student policy to cuda:0 when an external frozen teacher will run on a dedicated second GPU
+    student_device = "auto"
+    if (
+        adapter.grpo_config.distillation_enabled
+        and not adapter.grpo_config.share_base_model
+        and torch.cuda.is_available()
+        and torch.cuda.device_count() > 1
+    ):
+        student_device = "cuda:0"
+        logger.info(
+            "Dual-GPU external teacher mode detected (%d GPUs visible): pinning student policy to %s.",
+            torch.cuda.device_count(),
+            student_device,
+        )
+
+    logger.info(
+        "Initializing Agent Policy with model_path=%s (device=%s)", model_path, student_device
+    )
     pipeline = NL2SQLPipeline(
         model_path=model_path,
+        device=student_device,
         max_turns=int(training_cfg.get("max_turns", 5)),
     )
 
@@ -325,19 +363,27 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                     lora_alpha,
                 )
             else:
-                # Dual-Adapter Reference Teacher: host a frozen SFT reference adapter ("teacher_sft")
-                # alongside the trainable RLVR policy adapter ("default") on the shared base model
-                # (~100 MB overhead), preserving SFT tool-use alignment during distillation.
-                sft_adapter_dir = Path(str(model_path))
-                if (
-                    adapter.grpo_config.distillation_enabled
-                    and adapter.grpo_config.share_base_model
-                    and hasattr(pipeline.model, "load_adapter")
-                    and (sft_adapter_dir / "adapter_config.json").exists()
-                ):
+                # PeftModel.from_pretrained defaults to is_trainable=False; unfreeze student LoRA below
+                pass
+
+            # Dual-Adapter Reference Teacher (shared base model):
+            # - Track A (Iterative Self-Distillation): loads frozen adapter from explicit
+            #   distillation.teacher_adapter_path (e.g. models/rlvr/c1_pure_grpo) alongside student "default".
+            # - Phase 5A Default: loads frozen SFT reference adapter from student model_path.
+            if (
+                adapter.grpo_config.distillation_enabled
+                and adapter.grpo_config.share_base_model
+                and hasattr(pipeline.model, "load_adapter")
+            ):
+                ref_adapter_dir = (
+                    Path(configured_teacher_adapter)
+                    if configured_teacher_adapter
+                    else Path(str(model_path))
+                )
+                if (ref_adapter_dir / "adapter_config.json").exists():
                     try:
                         pipeline.model.load_adapter(
-                            str(sft_adapter_dir),
+                            str(ref_adapter_dir),
                             adapter_name="teacher_sft",
                             is_trainable=False,
                         )
@@ -345,16 +391,22 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                             pipeline.model.set_adapter("default")
                         teacher_adapter_name = "teacher_sft"
                         logger.info(
-                            "Loaded frozen SFT reference adapter 'teacher_sft' from %s on shared base model.",
-                            sft_adapter_dir,
+                            "Loaded frozen reference teacher adapter 'teacher_sft' from %s on shared base model (student initialized from %s).",
+                            ref_adapter_dir,
+                            model_path,
                         )
                     except Exception as ref_err:
+                        if configured_teacher_adapter:
+                            raise RuntimeError(
+                                f"Failed to load explicit teacher_adapter_path '{ref_adapter_dir}': {ref_err}"
+                            ) from ref_err
                         logger.warning(
                             "Could not load frozen SFT reference adapter 'teacher_sft': %s. Falling back to disable_adapter().",
                             ref_err,
                         )
 
-                # PeftModel.from_pretrained defaults to is_trainable=False; unfreeze student LoRA only
+            # Ensure only student LoRA parameters are trainable (keep frozen teacher adapter locked)
+            if is_peft or teacher_adapter_name is not None:
                 unfrozen_count = 0
                 for param_name, param in pipeline.model.named_parameters():
                     if "lora_" in param_name:
@@ -365,7 +417,7 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                         if not is_teacher_param:
                             unfrozen_count += 1
                 logger.info(
-                    "Unfroze %d student LoRA parameter tensors on loaded PEFT SFT checkpoint for RLVR fine-tuning.",
+                    "Unfroze %d student LoRA parameter tensors on PEFT policy for RLVR fine-tuning.",
                     unfrozen_count,
                 )
 
@@ -391,6 +443,14 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                 logger.warning(
                     "No trainable parameters found on policy model! Optimizer disabled — LoRA weights will NOT update."
                 )
+        except FileNotFoundError:
+            raise
+        except RuntimeError:
+            if configured_teacher_adapter:
+                raise
+            logger.warning(
+                "Could not attach/unfreeze PEFT LoRA adapter. Continuing in diagnostic mode."
+            )
         except Exception as peft_err:
             logger.warning(
                 "Could not attach/unfreeze PEFT LoRA adapter: %s. Continuing in diagnostic mode.",
@@ -398,11 +458,68 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
             )
 
     if adapter.grpo_config.distillation_enabled:
-        adapter.initialize_teacher(
-            model=pipeline.model,
-            tokenizer=pipeline.tokenizer,
-            teacher_adapter_name=teacher_adapter_name,
-        )
+        if adapter.grpo_config.share_base_model:
+            adapter.initialize_teacher(
+                model=pipeline.model,
+                tokenizer=pipeline.tokenizer,
+                teacher_adapter_name=teacher_adapter_name,
+            )
+        else:
+            # Track B: External Cross-Scale Privileged Teacher (e.g. Qwen2.5-Coder-14B-Instruct)
+            planned_teacher_dev = resolve_external_teacher_device(
+                adapter.grpo_config.teacher_device
+            )
+            if (
+                torch.cuda.is_available()
+                and planned_teacher_dev == "cuda:0"
+                and not adapter.grpo_config.teacher_load_in_4bit
+                and not adapter.grpo_config.teacher_load_in_8bit
+                and "14b" in adapter.grpo_config.teacher_model_name_or_path.lower()
+            ):
+                gpu0_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+                if gpu0_gb < 64.0:
+                    logger.warning(
+                        "Loading a 14B teacher in full precision on the same %.1f GB GPU as the 7B student may OOM. "
+                        "Expose 2 GPUs (CUDA_VISIBLE_DEVICES=0,1) for dedicated dual-GPU bf16 placement or pass "
+                        "++training.distillation.teacher_load_in_4bit=true for single-GPU NF4 scoring.",
+                        gpu0_gb,
+                    )
+
+            ext_teacher_model, ext_teacher_tokenizer, resolved_teacher_dev = (
+                load_external_teacher_model(
+                    model_name_or_path=adapter.grpo_config.teacher_model_name_or_path,
+                    teacher_device=adapter.grpo_config.teacher_device,
+                    teacher_adapter_path=adapter.grpo_config.teacher_adapter_path,
+                    load_in_4bit=adapter.grpo_config.teacher_load_in_4bit,
+                    load_in_8bit=adapter.grpo_config.teacher_load_in_8bit,
+                )
+            )
+            if (
+                pipeline.tokenizer is not None
+                and ext_teacher_tokenizer is not None
+                and hasattr(pipeline.tokenizer, "vocab_size")
+                and hasattr(ext_teacher_tokenizer, "vocab_size")
+                and pipeline.tokenizer.vocab_size != ext_teacher_tokenizer.vocab_size
+            ):
+                logger.warning(
+                    "Student tokenizer vocab_size (%d) differs from external teacher vocab_size (%d). "
+                    "Token-level distillation requires matching tokenizer vocabularies.",
+                    pipeline.tokenizer.vocab_size,
+                    ext_teacher_tokenizer.vocab_size,
+                )
+            adapter.initialize_teacher(
+                model=ext_teacher_model,
+                tokenizer=pipeline.tokenizer or ext_teacher_tokenizer,
+                teacher_adapter_name=None,
+            )
+            logger.info(
+                "Attached external frozen teacher '%s' on %s (4bit=%s, 8bit=%s, privileged_schema=%s).",
+                adapter.grpo_config.teacher_model_name_or_path,
+                resolved_teacher_dev,
+                adapter.grpo_config.teacher_load_in_4bit,
+                adapter.grpo_config.teacher_load_in_8bit,
+                adapter.grpo_config.privileged_schema,
+            )
 
     from ask_the_database.training.action_masking import ActionMaskGenerator
 
@@ -609,6 +726,7 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                     distill_r_zero_sum = 0.0
                     distill_t1_sum = 0.0
                     distill_t2_sum = 0.0
+                    distill_log_ratio_sum = 0.0
                     distill_seq_count = 0
 
                     for b_i in range(len(ids_list)):
@@ -734,6 +852,11 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                                 distill_r_zero_sum += float(diag.get("r_zero_ratio", 0.0))
                                 distill_t1_sum += float(diag.get("type1_conflict_ratio", 0.0))
                                 distill_t2_sum += float(diag.get("type2_conflict_ratio", 0.0))
+                                mask_denom = float(sub_mask.sum().clamp(min=1.0).item())
+                                distill_log_ratio_sum += float(
+                                    ((sub_t - sub_tok_logps.detach()) * sub_mask).sum().item()
+                                    / mask_denom
+                                )
                                 distill_seq_count += 1
                         elif algo == "dapo":
                             clip_low = grpo_cfg.dapo_clip_low
@@ -770,6 +893,9 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                         step_metrics["r_zero_ratio"] = distill_r_zero_sum / distill_seq_count
                         step_metrics["type1_conflict_ratio"] = distill_t1_sum / distill_seq_count
                         step_metrics["type2_conflict_ratio"] = distill_t2_sum / distill_seq_count
+                        mean_lr = distill_log_ratio_sum / distill_seq_count
+                        step_metrics["mean_log_ratio"] = mean_lr
+                        step_metrics["telemetry/mean_log_ratio"] = mean_lr
 
                 del rewards_tensor, comp_mask, act_mask, eff_mask, group_mask, token_active_mask
                 if torch.cuda.is_available():
@@ -801,7 +927,7 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
         if (step + 1) % logging_steps == 0 or step == 0 or (step + 1) == total_steps:
             if adapter.grpo_config.distillation_enabled:
                 logger.info(
-                    "Step %d/%d (%.1f%%) [%s] — Mean Reward: %.4f | Policy Loss: %.4f | Filtered: %.1f%% | Effective Tokens: %d | R0: %.2f | T1 Conf: %.2f | T2 Conf: %.2f | Grad Norm: %.3f | Tool Eff: %.2f | Advantages: %s",
+                    "Step %d/%d (%.1f%%) [%s] — Mean Reward: %.4f | Policy Loss: %.4f | Filtered: %.1f%% | Effective Tokens: %d | R0: %.2f | LogRatio: %+.3f | T1 Conf: %.2f | T2 Conf: %.2f | Grad Norm: %.3f | Tool Eff: %.2f | Advantages: %s",
                     step + 1,
                     total_steps,
                     ((step + 1) / total_steps) * 100,
@@ -811,6 +937,7 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                     step_metrics.get("filtered_groups_ratio", 0.0) * 100.0,
                     int(step_metrics.get("effective_tokens", 0)),
                     step_metrics.get("r_zero_ratio", 0.0),
+                    step_metrics.get("mean_log_ratio", 0.0),
                     step_metrics.get("type1_conflict_ratio", 0.0),
                     step_metrics.get("type2_conflict_ratio", 0.0),
                     step_metrics.get("telemetry/grad_norm", 0.0),

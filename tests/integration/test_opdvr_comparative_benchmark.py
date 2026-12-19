@@ -182,3 +182,65 @@ def test_comparative_benchmark_live_ingestion_diagnostics(
     # Ensure Section 4 reflects live 38.68% instead of hardcoded 70.21%
     assert "70.21%" not in md_text
     assert "**38.68%**" in md_text
+
+
+def test_comparative_benchmark_explicit_c6_eval_file_override(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    """Verify --c6-eval-file overrides C6 without overwriting results/eval_c6.json."""
+    import pytest
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    monkeypatch.chdir(tmp_path)
+
+    results_dir = tmp_path / "results"
+    results_dir.mkdir(parents=True, exist_ok=True)
+    # Default eval_c6.json fails H4 (61.51%)
+    (results_dir / "eval_c6.json").write_text(
+        json.dumps(
+            {
+                "spider": {
+                    "total_samples": 1034,
+                    "test_suite_accuracy_ts": 61.51,
+                    "execution_accuracy_ex": 65.57,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Phase 5B Track B eval file passes H4 (70.12% / 71.18% = 98.51% >= 98.0%)
+    c6_14b_file = results_dir / "eval_c6_14b.json"
+    c6_14b_file.write_text(
+        json.dumps(
+            {
+                "spider": {
+                    "total_samples": 1034,
+                    "test_suite_accuracy_ts": 70.12,
+                    "execution_accuracy_ex": 74.20,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    res = run_opdvr_comparative_benchmark(
+        condition="all",
+        mock_eval=True,
+        output_json=tmp_path / "out.json",
+        output_md=tmp_path / "report.md",
+        ingest_live_eval=True,
+        c6_eval_file=c6_14b_file,
+    )
+    assert res["conditions"]["c6_priv_grpd"]["test_suite_acc"] == 70.12
+    assert res["hypothesis_adjudication"]["hypotheses"]["H4_privileged_distillation"]["passed"]
+    assert res["status"] == "PASSED"
+
+    with pytest.raises(FileNotFoundError, match="--c6-eval-file"):
+        run_opdvr_comparative_benchmark(
+            condition="all",
+            mock_eval=True,
+            output_json=tmp_path / "out2.json",
+            output_md=tmp_path / "report2.md",
+            ingest_live_eval=True,
+            c6_eval_file=tmp_path / "missing_c6.json",
+        )

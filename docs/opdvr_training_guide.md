@@ -369,3 +369,39 @@ The Phase 5 Feasibility Gate (defined in Issue #107 and PR #113) was designed as
 **The Phase 5 Feasibility Gate SUCCEEDED scientifically. The theoretical foundation is proven.**  
 The Feasibility Gate gave the green light: The theoretical and algorithmic gate passed. We know that mathematically, GRPD works.
 
+---
+
+## 9. Phase 5B: Strong Privileged Teacher Architectures ($\pi_T > \pi_\theta$)
+
+Empirical findings from Phase 5A ([`docs/research/opdvr/empirical_results.md`](research/opdvr/empirical_results.md)) established that when the frozen reference teacher (`teacher_sft` = `C0`, `47.10% TS`) is weaker than the RLVR student (`C1`, `68.47% TS`), one-sided ReLU gating anchors the student back toward `C0`. To satisfy the strong-teacher regime ($\pi_T > \pi_\theta$) and evaluate live `H4` scale parity ($\ge 98.0\%$ of `71.18%` = $\ge 69.76\%$ TS), AskTheDatabase supports **two complementary Phase 5B Privileged Teacher architectures**:
+
+### Track A: Iterative Self-Distillation (`teacher_adapter_path` + Oracle DDL)
+- **Topology**: Dual-adapter weight-shared 7B backbone (~100 MB adapter overhead, single GPU).
+- **Student (`default`)**: Initialized from `models/sft/c0_harness_zero` (`47.10% TS`), unprivileged interactive exploration.
+- **Frozen Teacher (`teacher_sft`)**: Loaded explicitly from **`models/rlvr/c1_pure_grpo`** (`68.47% TS`) via `distillation.teacher_adapter_path` and augmented with **Full Oracle DDL** (`privileged_schema: true`).
+- **Execution & Adjudication**:
+  ```bash
+  export CUDA_VISIBLE_DEVICES=1
+  make train-c6-iter-grpd 2>&1 | tee train_c6_iter_grpd.log
+  make evaluate ARGS="evaluation.model_path=models/rlvr/c6_iter_grpd evaluation.summary_file=results/eval_c6_iter.json"
+  make compare-opdvr ARGS="--c6-eval-file results/eval_c6_iter.json"
+  ```
+
+### Track B: Cross-Scale External 14B Privileged Teacher (`share_base_model: false` + Oracle DDL)
+- **Topology**: Dedicated dual-GPU placement (`CUDA_VISIBLE_DEVICES=0,1`) pins the trainable 7B student (`default`) on `cuda:0` (~20 GB VRAM) and the frozen **`Qwen/Qwen2.5-Coder-14B-Instruct`** Privileged Teacher on `cuda:1` (~28 GB VRAM in native `bfloat16`). On a single 48 GB GPU, pass `++training.distillation.teacher_load_in_4bit=true` for NF4 quantized teacher scoring (~8.5 GB teacher VRAM).
+- **Execution & Adjudication**:
+  ```bash
+  # Dual-GPU native bf16 (recommended on 2x 48 GB RTX A6000)
+  export CUDA_VISIBLE_DEVICES=0,1
+  make train-c6-14b-grpd 2>&1 | tee train_c6_14b_grpd.log
+
+  # (Alternative: single 48 GB GPU with NF4 4-bit external 14B teacher)
+  # CUDA_VISIBLE_DEVICES=1 make train-c6-14b-grpd ARGS="++training.distillation.teacher_load_in_4bit=true" 2>&1 | tee train_c6_14b_grpd.log
+
+  export CUDA_VISIBLE_DEVICES=1
+  make evaluate ARGS="evaluation.model_path=models/rlvr/c6_14b_grpd evaluation.summary_file=results/eval_c6_14b.json"
+  make compare-opdvr ARGS="--c6-eval-file results/eval_c6_14b.json"
+  ```
+
+> **Live Telemetry Check**: Both tracks stream `LogRatio` ($\mathbb{E}[\log \pi_T - \log \pi_\theta]$ over active action tokens) alongside `R0`, `T1 Conf`, and `T2 Conf` at every logged step so teacher dominance ($\pi_T > \pi_\theta$) is observable immediately during early training.
+

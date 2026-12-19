@@ -52,6 +52,10 @@ class GRPOTrainingConfig:
     output_dir: str = "models/rlvr/harness_zero_grpo"
     distillation_enabled: bool = False
     teacher_model_name_or_path: str = "Qwen/Qwen2.5-Coder-7B-Instruct"
+    teacher_adapter_path: str | None = None
+    teacher_device: str = "auto"
+    teacher_load_in_4bit: bool = False
+    teacher_load_in_8bit: bool = False
     share_base_model: bool = True
     privileged_schema: bool = True
     gating_mode: Literal["none", "relu", "inverse"] = "relu"
@@ -102,6 +106,13 @@ class GRPOTrainingConfig:
             dist_cfg.get("gating_mode", "none" if algo_val == "opd" else "relu")
         ).lower()
 
+        raw_teacher_adapter = dist_cfg.get("teacher_adapter_path")
+        teacher_adapter_path_val: str | None = None
+        if raw_teacher_adapter is not None:
+            cleaned = str(raw_teacher_adapter).strip()
+            if cleaned and cleaned.lower() not in ("none", "null"):
+                teacher_adapter_path_val = cleaned
+
         return cls(
             algorithm=algo_val,  # type: ignore[arg-type]
             enable_dynamic_sampling=bool(get_val("enable_dynamic_sampling", True)),
@@ -128,6 +139,10 @@ class GRPOTrainingConfig:
             teacher_model_name_or_path=str(
                 dist_cfg.get("teacher_model_name_or_path", "Qwen/Qwen2.5-Coder-7B-Instruct")
             ),
+            teacher_adapter_path=teacher_adapter_path_val,
+            teacher_device=str(dist_cfg.get("teacher_device", "auto")),
+            teacher_load_in_4bit=bool(dist_cfg.get("teacher_load_in_4bit", False)),
+            teacher_load_in_8bit=bool(dist_cfg.get("teacher_load_in_8bit", False)),
             share_base_model=bool(dist_cfg.get("share_base_model", True)),
             privileged_schema=bool(dist_cfg.get("privileged_schema", True)),
             gating_mode=gating_mode_val,  # type: ignore[arg-type]
@@ -743,6 +758,11 @@ class TRLGRPOAdapter(BaseRLAdapter):
             "distillation_enabled": self.grpo_config.distillation_enabled,
             "gating_mode": self.grpo_config.gating_mode,
             "share_base_model": self.grpo_config.share_base_model,
+            "teacher_model_name_or_path": self.grpo_config.teacher_model_name_or_path,
+            "teacher_adapter_path": self.grpo_config.teacher_adapter_path,
+            "teacher_device": self.grpo_config.teacher_device,
+            "teacher_load_in_4bit": self.grpo_config.teacher_load_in_4bit,
+            "teacher_load_in_8bit": self.grpo_config.teacher_load_in_8bit,
             "privileged_schema": self.grpo_config.privileged_schema,
             "distillation_weight": self.grpo_config.distillation_weight,
             "distillation_log_ratio_clip": self.grpo_config.distillation_log_ratio_clip,

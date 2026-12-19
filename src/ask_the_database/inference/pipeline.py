@@ -109,6 +109,7 @@ class NL2SQLPipeline:
             device_target = self.device
             if device_target == "auto":
                 device_target = "auto" if has_cuda else "cpu"
+            device_map_arg: Any = "auto" if device_target == "auto" else {"": device_target}
 
             # Detect total physical RAM in GB
             ram_gb = 0.0
@@ -247,7 +248,7 @@ class NL2SQLPipeline:
                     base_model = AutoModelForCausalLM.from_pretrained(
                         base_model_name,
                         torch_dtype=self.torch_dtype or torch.bfloat16,
-                        device_map=device_target,
+                        device_map=device_map_arg,
                         trust_remote_code=True,
                     )
                     self.model = PeftModel.from_pretrained(base_model, str(target_path))
@@ -260,7 +261,7 @@ class NL2SQLPipeline:
                     self.model = AutoModelForCausalLM.from_pretrained(
                         str(target_path),
                         torch_dtype=self.torch_dtype or torch.bfloat16,
-                        device_map=device_target,
+                        device_map=device_map_arg,
                         trust_remote_code=True,
                     )
             else:
@@ -282,7 +283,7 @@ class NL2SQLPipeline:
                     base_model = AutoModelForCausalLM.from_pretrained(
                         base_name,
                         torch_dtype=self.torch_dtype or torch.bfloat16,
-                        device_map=device_target,
+                        device_map=device_map_arg,
                         trust_remote_code=True,
                     )
                     self.model = PeftModel.from_pretrained(base_model, hub_repo_id)
@@ -294,7 +295,7 @@ class NL2SQLPipeline:
                     self.model = AutoModelForCausalLM.from_pretrained(
                         hub_repo_id,
                         torch_dtype=self.torch_dtype or torch.bfloat16,
-                        device_map=device_target,
+                        device_map=device_map_arg,
                         trust_remote_code=True,
                     )
         except Exception as e:

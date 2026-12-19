@@ -103,6 +103,10 @@ In AskTheDatabase, the teacher model $\pi_T$ is endowed with **privileged contex
   When evaluating the student's trajectory $\tau$, the teacher scores the privileged sequence and aligns suffix token log-probabilities 1-to-1 with the unprivileged student's action token positions:
   $$\log \pi_T(x_t \mid P_{\text{teacher}}, x_{<t})$$
   Token log-ratios are symmetrically clamped via `distillation.log_ratio_clip` ($c = 2.0$) and combined with the GRPO surrogate using `distillation.weight` ($\lambda_{\text{distill}} = 0.2$), preserving exact directional alignment (Proposition 1) while bounding per-token variance.
+* **Phase 5B Strong Privileged Teacher Deployment Topologies ($\pi_T > \pi_\theta$)**:
+  To ensure the privileged teacher remains strictly stronger than the RLVR student throughout training, `PrivilegedSchemaTeacher` supports two configurable strong-teacher modes alongside the baseline SFT dual-adapter setup:
+  1. **Iterative Self-Distillation (`share_base_model: true`, `teacher_adapter_path: models/rlvr/c1_pure_grpo`)**: Swaps the frozen `teacher_sft` adapter on the shared 7B backbone to a stronger RLVR checkpoint (`C1`) paired with Full Oracle DDL (`privileged_schema: true`), maintaining ~100 MB adapter overhead on a single GPU.
+  2. **Cross-Scale External Privileged Teacher (`share_base_model: false`, `teacher_model_name_or_path: Qwen/Qwen2.5-Coder-14B-Instruct`)**: Hosts an independent frozen 14B teacher via `load_external_teacher_model()`. In dual-GPU environments (`teacher_device: "auto"` with $\ge 2$ visible GPUs), the trainable 7B student is pinned to `cuda:0` while the frozen 14B teacher executes in native `bfloat16` on `cuda:1`; single-GPU environments support optional NF4 4-bit (`teacher_load_in_4bit: true`) or INT8 (`teacher_load_in_8bit: true`) quantization.
 
 ---
 
