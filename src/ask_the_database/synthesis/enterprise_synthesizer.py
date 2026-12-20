@@ -469,6 +469,55 @@ class SubgraphSchemaSampler:
                 blocks.append(meta.ddl)
         return "\n\n".join(blocks)
 
+    def format_subgraph_sample_rows(
+        self,
+        db_path: str | Path,
+        tables: dict[str, TableMetadata],
+        selected_tables: list[str],
+        max_rows: int = 2,
+        max_cols: int = 10,
+        max_val_chars: int = 36,
+    ) -> str:
+        """Render compact sample rows for selected tables to ground neural Challenger queries."""
+        by_lower = {k.lower(): v for k, v in tables.items()}
+        db_uri = f"file:{Path(db_path).resolve()}?mode=ro"
+        blocks: list[str] = []
+        try:
+            conn = sqlite3.connect(db_uri, uri=True)
+        except Exception:
+            return ""
+        try:
+            for tbl in selected_tables:
+                meta = by_lower.get(tbl.lower())
+                if meta is None or not meta.columns:
+                    continue
+                col_names = [c for c, _ in meta.columns[:max_cols]]
+                col_sql = ", ".join(_quote_ident(c) for c in col_names)
+                ok, rows, _ = _execute_readonly_query(
+                    conn,
+                    f"SELECT {col_sql} FROM {_quote_ident(meta.name)} LIMIT {max(1, max_rows)}",
+                    timeout_seconds=1.0,
+                    max_rows=max(1, max_rows),
+                )
+                if not ok or not rows:
+                    continue
+                formatted_rows: list[str] = []
+                for r in rows:
+                    pairs: list[str] = []
+                    for c_name, val in zip(col_names, r, strict=False):
+                        if val is None:
+                            s_val = "NULL"
+                        else:
+                            s_val = str(val).replace("\n", " ").strip()
+                            if len(s_val) > max_val_chars:
+                                s_val = s_val[:max_val_chars] + "..."
+                        pairs.append(f"{c_name}={s_val}")
+                    formatted_rows.append("  (" + ", ".join(pairs) + ")")
+                blocks.append(f"-- Sample rows from {meta.name}:\n" + "\n".join(formatted_rows))
+        finally:
+            conn.close()
+        return "\n".join(blocks)
+
 
 def _is_numeric_type(col_type: str) -> bool:
     upper = col_type.upper()
@@ -554,7 +603,7 @@ class EnterpriseTaskSynthesizer:
         db_id: str,
         db_path: Path,
         tables: dict[str, TableMetadata],
-        max_candidates_per_db: int = 24,
+        max_candidates_per_db: int = 36,
     ) -> list[dict[str, Any]]:
         """Synthesize structurally diverse SQL-first enterprise tasks from real DB catalog metadata."""
         candidates: list[dict[str, Any]] = []
@@ -563,9 +612,58 @@ class EnterpriseTaskSynthesizer:
             return candidates
 
         edges = self.sampler.find_join_edges(tables)
+        rng = random.Random(self.seed + hash(db_id) % 10000)
+        if len(edges) > 1:
+            edges = list(edges)
+            rng.shuffle(edges)
 
-        # 1. Multi-table JOIN + GROUP BY + ORDER BY aggregations
-        for t1_name, c1, t2_name, c2 in edges[: max_candidates_per_db // 2]:
+        # 0. Three-table chained JOIN when a 2-hop edge path exists (t1 -- t2 -- t3)
+        adj: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+        for t1_name, c1, t2_name, c2 in edges:
+            adj[t1_name].append((c1, t2_name, c2))
+            adj[t2_name].append((c2, t1_name, c1))
+
+        three_table_added = 0
+        for hub_name, neighbors in adj.items():
+            if three_table_added >= 2 or len(neighbors) < 2:
+                continue
+            (hub_c1, left_name, left_c), (hub_c2, right_name, right_c) = neighbors[0], neighbors[1]
+            if left_name == right_name:
+                continue
+            t_left = tables[left_name]
+            t_right = tables[right_name]
+            g_cols = [c for c, typ in t_left.columns if _is_text_type(typ)]
+            n_cols = [c for c, typ in t_right.columns if _is_numeric_type(typ)]
+            if g_cols and n_cols:
+                g_c, n_c = g_cols[0], n_cols[0]
+                sql_3way = (
+                    f"SELECT t1.{_quote_ident(g_c)}, COUNT(DISTINCT t2.{_quote_ident(hub_c2)}) AS linked_entities, "
+                    f"SUM(t3.{_quote_ident(n_c)}) AS total_metric "
+                    f"FROM {_quote_ident(left_name)} AS t1 "
+                    f"JOIN {_quote_ident(hub_name)} AS t2 ON t1.{_quote_ident(left_c)} = t2.{_quote_ident(hub_c1)} "
+                    f"JOIN {_quote_ident(right_name)} AS t3 ON t2.{_quote_ident(hub_c2)} = t3.{_quote_ident(right_c)} "
+                    f"WHERE t1.{_quote_ident(g_c)} IS NOT NULL "
+                    f"GROUP BY t1.{_quote_ident(g_c)} "
+                    f"ORDER BY total_metric DESC LIMIT 10"
+                )
+                candidates.append(
+                    {
+                        "db_id": db_id,
+                        "db_path": str(db_path),
+                        "question": (
+                            f"Across {left_name.replace('_', ' ')}, {hub_name.replace('_', ' ')}, and "
+                            f"{right_name.replace('_', ' ')}, compute the distinct linked count and total "
+                            f"{n_c.replace('_', ' ')} per {g_c.replace('_', ' ')} (top 10)."
+                        ),
+                        "gold_sql": sql_3way,
+                        "complexity_tier": "three_table_join_agg",
+                        "origin": "catalog",
+                    }
+                )
+                three_table_added += 1
+
+        # 1. Multi-table JOIN + CTE + Window + LEFT JOIN + EXISTS analytical families
+        for edge_idx, (t1_name, c1, t2_name, c2) in enumerate(edges[: max_candidates_per_db // 2]):
             t1 = tables[t1_name]
             t2 = tables[t2_name]
             group_cols = [
@@ -576,8 +674,10 @@ class EnterpriseTaskSynthesizer:
             ]
 
             if group_cols and num_cols:
-                g_col = group_cols[0]
-                n_col = num_cols[0]
+                g_col = group_cols[edge_idx % len(group_cols)]
+                n_col = num_cols[edge_idx % len(num_cols)]
+
+                # 1a. INNER JOIN + GROUP BY + SUM + COUNT
                 sql_join_agg = (
                     f"SELECT t1.{_quote_ident(g_col)}, SUM(t2.{_quote_ident(n_col)}) AS total_val, "
                     f"COUNT(*) AS record_count "
@@ -598,10 +698,11 @@ class EnterpriseTaskSynthesizer:
                         ),
                         "gold_sql": sql_join_agg,
                         "complexity_tier": "join_aggregation",
+                        "origin": "catalog",
                     }
                 )
 
-                # CTE + above-average filter over joined tables
+                # 1b. CTE + above-average filter over joined tables
                 sql_cte = (
                     f"WITH grouped_metrics AS ("
                     f"SELECT t1.{_quote_ident(g_col)} AS grp, AVG(t2.{_quote_ident(n_col)}) AS avg_val "
@@ -624,6 +725,62 @@ class EnterpriseTaskSynthesizer:
                         ),
                         "gold_sql": sql_cte,
                         "complexity_tier": "cte_join_subquery",
+                        "origin": "catalog",
+                    }
+                )
+
+                # 1c. LEFT JOIN + COALESCE + COUNT(DISTINCT)
+                sql_left_coalesce = (
+                    f"SELECT t1.{_quote_ident(g_col)}, "
+                    f"COALESCE(SUM(t2.{_quote_ident(n_col)}), 0) AS total_metric, "
+                    f"COUNT(DISTINCT t2.{_quote_ident(c2)}) AS matched_keys "
+                    f"FROM {_quote_ident(t1_name)} AS t1 "
+                    f"LEFT JOIN {_quote_ident(t2_name)} AS t2 ON t1.{_quote_ident(c1)} = t2.{_quote_ident(c2)} "
+                    f"WHERE t1.{_quote_ident(g_col)} IS NOT NULL "
+                    f"GROUP BY t1.{_quote_ident(g_col)} "
+                    f"ORDER BY matched_keys DESC, total_metric DESC LIMIT 12"
+                )
+                candidates.append(
+                    {
+                        "db_id": db_id,
+                        "db_path": str(db_path),
+                        "question": (
+                            f"Including unmatched records from {t1_name.replace('_', ' ')}, show each "
+                            f"{g_col.replace('_', ' ')} with its coalesced total {n_col.replace('_', ' ')} "
+                            f"and distinct linked keys from {t2_name.replace('_', ' ')} (top 12)."
+                        ),
+                        "gold_sql": sql_left_coalesce,
+                        "complexity_tier": "left_join_coalesce",
+                        "origin": "catalog",
+                    }
+                )
+
+                # 1d. CTE + DENSE_RANK window over joined totals
+                sql_join_rank = (
+                    f"WITH agg AS ("
+                    f"SELECT t1.{_quote_ident(g_col)} AS category, "
+                    f"MIN(t2.{_quote_ident(n_col)}) AS min_v, MAX(t2.{_quote_ident(n_col)}) AS max_v, "
+                    f"SUM(t2.{_quote_ident(n_col)}) AS sum_v "
+                    f"FROM {_quote_ident(t1_name)} AS t1 "
+                    f"JOIN {_quote_ident(t2_name)} AS t2 ON t1.{_quote_ident(c1)} = t2.{_quote_ident(c2)} "
+                    f"WHERE t1.{_quote_ident(g_col)} IS NOT NULL AND t2.{_quote_ident(n_col)} IS NOT NULL "
+                    f"GROUP BY t1.{_quote_ident(g_col)}) "
+                    f"SELECT category, min_v, max_v, sum_v, "
+                    f"DENSE_RANK() OVER (ORDER BY sum_v DESC) AS rank_pos "
+                    f"FROM agg ORDER BY rank_pos ASC LIMIT 10"
+                )
+                candidates.append(
+                    {
+                        "db_id": db_id,
+                        "db_path": str(db_path),
+                        "question": (
+                            f"Rank {g_col.replace('_', ' ')} categories from {t1_name.replace('_', ' ')} "
+                            f"by total {n_col.replace('_', ' ')} in {t2_name.replace('_', ' ')}, "
+                            f"including min, max, sum, and dense rank (top 10)."
+                        ),
+                        "gold_sql": sql_join_rank,
+                        "complexity_tier": "cte_join_dense_rank",
+                        "origin": "catalog",
                     }
                 )
             elif group_cols:
@@ -645,11 +802,36 @@ class EnterpriseTaskSynthesizer:
                         ),
                         "gold_sql": sql_join_cnt,
                         "complexity_tier": "join_having",
+                        "origin": "catalog",
                     }
                 )
 
-        # 2. Single-table analytical Window Function, CTE, and GROUP BY HAVING queries
-        for meta in non_empty_tables:
+                # EXISTS semi-join relational filter
+                sql_exists = (
+                    f"SELECT DISTINCT t1.{_quote_ident(g_col)} "
+                    f"FROM {_quote_ident(t1_name)} AS t1 "
+                    f"WHERE t1.{_quote_ident(g_col)} IS NOT NULL AND EXISTS ("
+                    f"SELECT 1 FROM {_quote_ident(t2_name)} AS t2 "
+                    f"WHERE t2.{_quote_ident(c2)} = t1.{_quote_ident(c1)}) "
+                    f"ORDER BY t1.{_quote_ident(g_col)} ASC LIMIT 20"
+                )
+                candidates.append(
+                    {
+                        "db_id": db_id,
+                        "db_path": str(db_path),
+                        "question": (
+                            f"Which distinct {g_col.replace('_', ' ')} values in {t1_name.replace('_', ' ')} "
+                            f"have at least one matching record in {t2_name.replace('_', ' ')}? "
+                            f"Return up to 20 sorted alphabetically."
+                        ),
+                        "gold_sql": sql_exists,
+                        "complexity_tier": "exists_semijoin",
+                        "origin": "catalog",
+                    }
+                )
+
+        # 2. Single-table analytical Window, CTE, CASE WHEN, Derived Table, and GROUP BY HAVING families
+        for tbl_idx, meta in enumerate(non_empty_tables):
             if len(candidates) >= max_candidates_per_db:
                 break
             text_cols = [c for c, typ in meta.columns if _is_text_type(typ)]
@@ -658,9 +840,10 @@ class EnterpriseTaskSynthesizer:
             t_label = meta.name.replace("_", " ")
 
             if text_cols and num_cols:
-                cat_c = text_cols[0]
-                num_c = num_cols[0]
-                # Window function ranking per partition
+                cat_c = text_cols[tbl_idx % len(text_cols)]
+                num_c = num_cols[tbl_idx % len(num_cols)]
+
+                # 2a. Window RANK() per partition
                 sql_win = (
                     f"WITH ranked AS ("
                     f"SELECT {_quote_ident(cat_c)}, {_quote_ident(num_c)}, "
@@ -679,10 +862,11 @@ class EnterpriseTaskSynthesizer:
                         ),
                         "gold_sql": sql_win,
                         "complexity_tier": "window_cte",
+                        "origin": "catalog",
                     }
                 )
 
-                # GROUP BY + HAVING aggregate comparison
+                # 2b. GROUP BY + HAVING aggregate comparison
                 sql_grp = (
                     f"SELECT {_quote_ident(cat_c)}, COUNT(*) AS n_rows, "
                     f"AVG({_quote_ident(num_c)}) AS mean_val, MAX({_quote_ident(num_c)}) AS max_val "
@@ -701,6 +885,76 @@ class EnterpriseTaskSynthesizer:
                         ),
                         "gold_sql": sql_grp,
                         "complexity_tier": "group_by_having",
+                        "origin": "catalog",
+                    }
+                )
+
+                # 2c. CASE WHEN above/below overall average bucketing
+                sql_case_bucket = (
+                    f"SELECT CASE WHEN {_quote_ident(num_c)} >= "
+                    f"(SELECT AVG({_quote_ident(num_c)}) FROM {t_q} WHERE {_quote_ident(num_c)} IS NOT NULL) "
+                    f"THEN 'above_or_equal_avg' ELSE 'below_avg' END AS tier_bucket, "
+                    f"COUNT(*) AS row_cnt, SUM({_quote_ident(num_c)}) AS bucket_sum "
+                    f"FROM {t_q} WHERE {_quote_ident(num_c)} IS NOT NULL "
+                    f"GROUP BY tier_bucket ORDER BY row_cnt DESC"
+                )
+                candidates.append(
+                    {
+                        "db_id": db_id,
+                        "db_path": str(db_path),
+                        "question": (
+                            f"Segment rows in {t_label} into above-or-equal vs below overall average "
+                            f"{num_c.replace('_', ' ')}, returning row counts and sum per tier."
+                        ),
+                        "gold_sql": sql_case_bucket,
+                        "complexity_tier": "case_when_subquery",
+                        "origin": "catalog",
+                    }
+                )
+
+                # 2d. Derived table in FROM + cumulative running SUM window
+                sql_running = (
+                    f"SELECT grp, grp_total, "
+                    f"SUM(grp_total) OVER (ORDER BY grp_total DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_total "
+                    f"FROM (SELECT {_quote_ident(cat_c)} AS grp, SUM({_quote_ident(num_c)}) AS grp_total "
+                    f"FROM {t_q} WHERE {_quote_ident(cat_c)} IS NOT NULL AND {_quote_ident(num_c)} IS NOT NULL "
+                    f"GROUP BY {_quote_ident(cat_c)}) AS sub "
+                    f"ORDER BY grp_total DESC LIMIT 10"
+                )
+                candidates.append(
+                    {
+                        "db_id": db_id,
+                        "db_path": str(db_path),
+                        "question": (
+                            f"Compute the total {num_c.replace('_', ' ')} per {cat_c.replace('_', ' ')} "
+                            f"in {t_label} along with its cumulative running total ordered from largest to smallest (top 10)."
+                        ),
+                        "gold_sql": sql_running,
+                        "complexity_tier": "derived_running_window",
+                        "origin": "catalog",
+                    }
+                )
+
+                # 2e. ROW_NUMBER() bottom-1 (minimum) per partition
+                sql_row_num = (
+                    f"WITH ordered AS ("
+                    f"SELECT {_quote_ident(cat_c)}, {_quote_ident(num_c)}, "
+                    f"ROW_NUMBER() OVER (PARTITION BY {_quote_ident(cat_c)} ORDER BY {_quote_ident(num_c)} ASC) AS rn "
+                    f"FROM {t_q} WHERE {_quote_ident(cat_c)} IS NOT NULL AND {_quote_ident(num_c)} IS NOT NULL) "
+                    f"SELECT {_quote_ident(cat_c)}, {_quote_ident(num_c)} FROM ordered "
+                    f"WHERE rn = 1 ORDER BY {_quote_ident(num_c)} ASC LIMIT 10"
+                )
+                candidates.append(
+                    {
+                        "db_id": db_id,
+                        "db_path": str(db_path),
+                        "question": (
+                            f"For each {cat_c.replace('_', ' ')} in {t_label}, find the lowest "
+                            f"{num_c.replace('_', ' ')} and list the 10 smallest results."
+                        ),
+                        "gold_sql": sql_row_num,
+                        "complexity_tier": "row_number_min_cte",
+                        "origin": "catalog",
                     }
                 )
             elif len(num_cols) >= 2:
@@ -720,6 +974,28 @@ class EnterpriseTaskSynthesizer:
                         ),
                         "gold_sql": sql_sub,
                         "complexity_tier": "scalar_subquery",
+                        "origin": "catalog",
+                    }
+                )
+            elif len(text_cols) >= 2:
+                c0, c1 = text_cols[0], text_cols[1]
+                sql_card = (
+                    f"SELECT {_quote_ident(c0)}, COUNT(DISTINCT {_quote_ident(c1)}) AS distinct_vals, "
+                    f"COUNT(*) AS total_rows FROM {t_q} "
+                    f"WHERE {_quote_ident(c0)} IS NOT NULL "
+                    f"GROUP BY {_quote_ident(c0)} ORDER BY distinct_vals DESC, total_rows DESC LIMIT 10"
+                )
+                candidates.append(
+                    {
+                        "db_id": db_id,
+                        "db_path": str(db_path),
+                        "question": (
+                            f"For each {c0.replace('_', ' ')} in {t_label}, how many distinct "
+                            f"{c1.replace('_', ' ')} values and total rows exist (top 10)?"
+                        ),
+                        "gold_sql": sql_card,
+                        "complexity_tier": "distinct_cardinality",
+                        "origin": "catalog",
                     }
                 )
             elif text_cols:
@@ -739,6 +1015,7 @@ class EnterpriseTaskSynthesizer:
                         ),
                         "gold_sql": sql_dist,
                         "complexity_tier": "frequency_group",
+                        "origin": "catalog",
                     }
                 )
 
@@ -750,7 +1027,7 @@ class EnterpriseTaskSynthesizer:
         db_path: Path,
         tables: dict[str, TableMetadata],
         pipeline: Any,
-        num_proposals: int = 8,
+        num_proposals: int = 20,
     ) -> list[dict[str, Any]]:
         """Use a protocol-aligned neural Challenger checkpoint to propose SQL-first (s_gold, q_NL) tasks."""
         non_empty = [m for m in tables.values() if m.row_count > 0 and m.columns]
@@ -758,40 +1035,78 @@ class EnterpriseTaskSynthesizer:
             return []
 
         edges = self.sampler.find_join_edges(tables)
+        # Pre-compute 2-hop 3-table connected subgraphs when available
+        three_table_groups: list[list[str]] = []
+        adj: dict[str, list[str]] = defaultdict(list)
+        for t1, _, t2, _ in edges:
+            if t2 not in adj[t1]:
+                adj[t1].append(t2)
+            if t1 not in adj[t2]:
+                adj[t2].append(t1)
+        for hub, nbrs in adj.items():
+            if len(nbrs) >= 2:
+                three_table_groups.append([nbrs[0], hub, nbrs[1]])
+
         rng = random.Random(self.seed + hash(db_id) % 10000)
         proposals: list[dict[str, Any]] = []
         tiers = [
-            "multi-table JOIN with GROUP BY",
-            "CTE (WITH clause)",
-            "window function (OVER)",
-            "subquery filter",
+            "multi-table INNER JOIN with GROUP BY and SUM/AVG aggregation",
+            "LEFT JOIN with COALESCE and conditional COUNT(CASE WHEN ...)",
+            "CTE (WITH clause) computing per-group share-of-total or ratio",
+            "two-stage chained CTE (WITH cte1 AS (...), cte2 AS (...))",
+            "window function RANK() or DENSE_RANK() partitioned by category",
+            "window function running SUM() or moving AVG() with ORDER BY",
+            "scalar or correlated subquery comparison in WHERE",
+            "GROUP BY with HAVING aggregate filter and multi-column ORDER BY",
+            "CASE WHEN bucketed segmentation with counts and percentages",
+            "multi-table JOIN with COUNT(DISTINCT ...) and MIN/MAX range",
+            "EXISTS or NOT EXISTS relational filter across two tables",
+            "CTE with ROW_NUMBER() or LAG() top-N per group",
+            "derived table subquery in FROM clause with outer aggregation",
+            "safe division ratio using NULLIF and ROUND over grouped metrics",
         ]
 
         for idx in range(num_proposals):
-            if edges:
+            if three_table_groups and idx % 4 == 0:
+                selected = three_table_groups[(idx // 4) % len(three_table_groups)]
+            elif edges and idx % 3 != 2:
                 t1, _, t2, _ = edges[idx % len(edges)]
                 selected = [t1, t2]
             else:
-                sample_k = min(3, len(non_empty))
+                sample_k = min(3 if idx % 2 == 0 else 2, len(non_empty))
                 selected = [m.name for m in rng.sample(non_empty, sample_k)]
 
             ddl_block = self.sampler.format_subgraph_ddl(tables, selected)
+            sample_block = self.sampler.format_subgraph_sample_rows(
+                db_path=db_path,
+                tables=tables,
+                selected_tables=selected,
+                max_rows=2,
+            )
             tier = tiers[idx % len(tiers)]
             messages = [
                 {
                     "role": "system",
                     "content": (
-                        "You are an enterprise SQL Challenger. Given SQLite DDL, generate one "
-                        "realistic business analytics SQLite SELECT query and its corresponding "
-                        "natural-language question (without leaking raw SQL keywords into the question). "
+                        "You are an enterprise SQLite Challenger. Given SQLite DDL and sample rows, "
+                        "generate ONE realistic business-analytics read-only SQLite SELECT query "
+                        "and its corresponding natural-language question (do not copy raw SQL syntax "
+                        "into the question). Strict rules:\n"
+                        "1. Use ONLY exact table and column names present in the DDL below.\n"
+                        "2. Always qualify column names with table aliases in JOINs (e.g., t1.id) to avoid ambiguous columns.\n"
+                        '3. Double-quote reserved identifiers (e.g., "order", "transaction", "group", "index").\n'
+                        "4. Use SQLite-compatible functions ONLY (no RAND, ILIKE, DATE_TRUNC, QUALIFY).\n"
+                        "5. Ensure the query returns at least one non-NULL row based on the sample rows shown.\n"
                         'Return ONLY a JSON object: {"gold_sql": "...", "question": "..."}.'
                     ),
                 },
                 {
                     "role": "user",
                     "content": (
-                        f"Database: {db_id}\nTarget complexity: {tier}\nSchema:\n{ddl_block}\n"
-                        "Generate a non-trivial read-only SELECT query and natural-language question."
+                        f"Database: {db_id}\nTarget SQL pattern: {tier}\n\n"
+                        f"Schema DDL:\n{ddl_block}\n\n"
+                        f"{sample_block}\n\n"
+                        "Generate a distinct, non-empty read-only SQLite analytical query and its business question."
                     ),
                 },
             ]
@@ -799,13 +1114,16 @@ class EnterpriseTaskSynthesizer:
                 raw_out = pipeline.generate_step(
                     messages=messages,
                     do_sample=True,
-                    temperature=0.8,
+                    temperature=0.85,
                 )
                 match = re.search(r"\{.*\}", raw_out, re.DOTALL)
                 if not match:
                     continue
                 parsed = json.loads(match.group(0))
                 gold_sql = str(parsed.get("gold_sql", "")).strip()
+                # Strip accidental markdown code fences or trailing semicolons
+                gold_sql = re.sub(r"^```(?:sql)?\s*", "", gold_sql, flags=re.IGNORECASE)
+                gold_sql = re.sub(r"\s*```$", "", gold_sql).strip().rstrip(";").strip()
                 question = str(parsed.get("question", "")).strip()
                 if gold_sql and question:
                     proposals.append(
@@ -815,6 +1133,7 @@ class EnterpriseTaskSynthesizer:
                             "question": question,
                             "gold_sql": gold_sql,
                             "complexity_tier": tier,
+                            "origin": "neural",
                         }
                     )
             except Exception as exc:
@@ -870,12 +1189,13 @@ class EnterpriseTaskSynthesizer:
         mode: str = "hybrid",
         model_path: str | None = None,
         max_databases: int | None = None,
-        max_candidates_per_db: int = 24,
-        neural_proposals_per_db: int = 8,
+        max_candidates_per_db: int = 36,
+        neural_proposals_per_db: int = 20,
         run_solver_difficulty_gate: bool = False,
         max_per_template: int = 1,
+        max_per_global_template: int | None = 4,
     ) -> dict[str, Any]:
-        """Execute full offline synthesis, deduplication, difficulty gating, and mutation verification."""
+        """Execute full offline synthesis, verify-before-dedup gating, and mutation verification."""
         databases = self.discover_databases(max_databases=max_databases)
         pipeline = None
         if mode in ("neural", "hybrid") and model_path:
@@ -914,15 +1234,6 @@ class EnterpriseTaskSynthesizer:
                 continue
 
             before_n = len(raw_candidates)
-            if mode in ("catalog", "hybrid"):
-                raw_candidates.extend(
-                    self._generate_catalog_candidates(
-                        db_id=db_id,
-                        db_path=db_path,
-                        tables=tables,
-                        max_candidates_per_db=max_candidates_per_db,
-                    )
-                )
             if mode in ("neural", "hybrid") and pipeline is not None:
                 raw_candidates.extend(
                     self._generate_neural_candidates(
@@ -931,6 +1242,15 @@ class EnterpriseTaskSynthesizer:
                         tables=tables,
                         pipeline=pipeline,
                         num_proposals=neural_proposals_per_db,
+                    )
+                )
+            if mode in ("catalog", "hybrid"):
+                raw_candidates.extend(
+                    self._generate_catalog_candidates(
+                        db_id=db_id,
+                        db_path=db_path,
+                        tables=tables,
+                        max_candidates_per_db=max_candidates_per_db,
                     )
                 )
             logger.info(
@@ -943,46 +1263,76 @@ class EnterpriseTaskSynthesizer:
                 time.monotonic() - db_t0,
             )
 
-        # Stage 1: Masked-SQL-Template deduplication & gold_tables extraction
-        deduped, dedup_telemetry = self.masker.deduplicate_by_db_template(
-            raw_candidates, max_per_template=max_per_template
-        )
-        batch_penalties = self.masker.compute_batch_repetition_penalties(
-            [str(c["gold_sql"]) for c in deduped]
+        # Stage 1 & 2 (Verify-Before-Deduplicate):
+        # Prioritize neural candidates first (higher structural diversity), then catalog backups.
+        # Only count a template slot *after* SQLite execution & mutation verification succeeds so
+        # failed/empty queries never evict valid backup candidates sharing the same template.
+        ordered_candidates = sorted(
+            raw_candidates,
+            key=lambda c: 0 if c.get("origin") == "neural" else 1,
         )
 
-        # Stage 2: SQL leakage check, bounded-slice R_TS mutation verification, DDL budget, & d(k)
         admitted_tasks: list[dict[str, Any]] = []
         rejected_counts: Counter[str] = Counter()
+        admitted_db_template_counts: Counter[tuple[str, str]] = Counter()
+        admitted_global_template_counts: Counter[str] = Counter()
+        admitted_per_db_counts: Counter[str] = Counter()
         ddl_within_budget = 0
+        parse_valid_count = 0
 
-        for cand, rep_penalty in zip(deduped, batch_penalties, strict=True):
-            if self.difficulty_gate.has_sql_leakage(cand["question"], cand["gold_sql"]):
+        for cand in ordered_candidates:
+            db_id = str(cand["db_id"])
+            sql_text = str(cand["gold_sql"])
+            analysis = self.masker.analyze(sql_text)
+            if not analysis.is_read_only_select:
+                rejected_counts["not_read_only_select"] += 1
+                continue
+            parse_valid_count += 1
+
+            tmpl = analysis.masked_template
+            pair_key = (db_id, tmpl)
+            if admitted_db_template_counts[pair_key] >= max_per_template:
+                rejected_counts["duplicate_db_template"] += 1
+                continue
+
+            # Enforce global template cap to guarantee corpus-wide syntactic diversity,
+            # while allowing any DB with 0 admitted tasks so far to preserve DB coverage.
+            if (
+                max_per_global_template is not None
+                and admitted_global_template_counts[tmpl] >= max_per_global_template
+                and admitted_per_db_counts[db_id] > 0
+            ):
+                rejected_counts["duplicate_global_template"] += 1
+                continue
+
+            if self.difficulty_gate.has_sql_leakage(cand["question"], sql_text):
                 rejected_counts["sql_leakage"] += 1
+                continue
+
+            # Compute compact Gold-Subgraph DDL token estimate (~4 chars/token) before SQLite slice work
+            db_tables = db_tables_cache.get(db_id, {})
+            gold_ddl = self.sampler.format_subgraph_ddl(db_tables, analysis.gold_tables)
+            ddl_tokens_est = max(1, len(gold_ddl) // 4) if gold_ddl else 0
+            if ddl_tokens_est > self.max_ddl_tokens:
+                rejected_counts["ddl_budget_exceeded"] += 1
                 continue
 
             mut_report = self.mutation_verifier.verify_gold_query(
                 db_path=cand["db_path"],
-                gold_sql=cand["gold_sql"],
-                gold_tables=cand["gold_tables"],
+                gold_sql=sql_text,
+                gold_tables=analysis.gold_tables,
             )
             if not mut_report.verified:
                 rejected_counts[mut_report.reason or "mutation_failed"] += 1
                 continue
 
-            # Compute compact Gold-Subgraph DDL token estimate (~4 chars/token)
-            db_tables = db_tables_cache.get(cand["db_id"], {})
-            gold_ddl = self.sampler.format_subgraph_ddl(db_tables, cand["gold_tables"])
-            ddl_tokens_est = max(1, len(gold_ddl) // 4) if gold_ddl else 0
-            if ddl_tokens_est > self.max_ddl_tokens:
-                rejected_counts["ddl_budget_exceeded"] += 1
-                continue
-            ddl_within_budget += 1
-
             # Optional neural solver difficulty gating d(k)
+            enriched_for_solver = {**cand, "gold_tables": analysis.gold_tables}
             if run_solver_difficulty_gate and pipeline is not None:
                 k_matches, d_reward, bucket, diff_ok = self._score_solver_difficulty(
-                    cand, pipeline=pipeline, num_rollouts=self.difficulty_gate.num_rollouts
+                    enriched_for_solver,
+                    pipeline=pipeline,
+                    num_rollouts=self.difficulty_gate.num_rollouts,
                 )
                 if not diff_ok:
                     rejected_counts[f"difficulty:{bucket}"] += 1
@@ -990,35 +1340,46 @@ class EnterpriseTaskSynthesizer:
             else:
                 k_matches, d_reward, bucket = 1, 1.0, "hard_yet_solvable"
 
-            breakdown = self.difficulty_gate.score_challenger_candidate(
-                question=cand["question"],
-                gold_sql=cand["gold_sql"],
-                num_matches=k_matches,
-                repetition_penalty=rep_penalty,
-                executes_valid=True,
-                non_empty_result=True,
-            )
+            ddl_within_budget += 1
+            admitted_db_template_counts[pair_key] += 1
+            admitted_global_template_counts[tmpl] += 1
+            admitted_per_db_counts[db_id] += 1
 
             admitted_tasks.append(
                 {
-                    "db_id": cand["db_id"],
+                    "db_id": db_id,
                     "db_path": cand["db_path"],
                     "question": cand["question"],
-                    "gold_sql": cand["gold_sql"],
-                    "gold_tables": cand["gold_tables"],
-                    "masked_template": cand["masked_template"],
-                    "is_complex_enterprise": bool(cand["is_complex_enterprise"]),
+                    "gold_sql": sql_text,
+                    "gold_tables": analysis.gold_tables,
+                    "masked_template": tmpl,
+                    "is_complex_enterprise": bool(analysis.is_complex_enterprise),
                     "complexity_tier": cand.get("complexity_tier", "enterprise"),
+                    "origin": cand.get("origin", "catalog"),
                     "gold_ddl_tokens_est": ddl_tokens_est,
                     "difficulty_matches_k": k_matches,
                     "difficulty_reward": d_reward,
                     "difficulty_bucket": bucket,
-                    "repetition_penalty": round(rep_penalty, 4),
-                    "challenger_reward": breakdown.total_reward,
                     "mutation_verified": True,
                     "source": "sql_zero_enterprise_synthesizer",
                 }
             )
+
+        # Compute SQL-Zero batch repetition penalties & Challenger rewards over verified admitted corpus
+        batch_penalties = self.masker.compute_batch_repetition_penalties(
+            [str(t["gold_sql"]) for t in admitted_tasks]
+        )
+        for task, rep_penalty in zip(admitted_tasks, batch_penalties, strict=True):
+            breakdown = self.difficulty_gate.score_challenger_candidate(
+                question=task["question"],
+                gold_sql=task["gold_sql"],
+                num_matches=int(task["difficulty_matches_k"]),
+                repetition_penalty=rep_penalty,
+                executes_valid=True,
+                non_empty_result=True,
+            )
+            task["repetition_penalty"] = round(rep_penalty, 4)
+            task["challenger_reward"] = breakdown.total_reward
 
         # Deterministic shuffle across all enterprise databases
         random.Random(self.seed).shuffle(admitted_tasks)
@@ -1033,6 +1394,20 @@ class EnterpriseTaskSynthesizer:
         unique_dbs = len({t["db_id"] for t in admitted_tasks})
         unique_templates = len({t["masked_template"] for t in admitted_tasks})
         complex_n = sum(1 for t in admitted_tasks if t["is_complex_enterprise"])
+        neural_admitted = sum(1 for t in admitted_tasks if t.get("origin") == "neural")
+        catalog_admitted = admitted_n - neural_admitted
+
+        dedup_telemetry = {
+            "total_candidates": len(raw_candidates),
+            "parse_valid_candidates": parse_valid_count,
+            "admitted_count": admitted_n,
+            "unique_templates": unique_templates,
+            "template_uniqueness_ratio": (
+                round(unique_templates / admitted_n, 4) if admitted_n > 0 else 0.0
+            ),
+            "complex_query_count": complex_n,
+            "complex_query_ratio": (round(complex_n / admitted_n, 4) if admitted_n > 0 else 0.0),
+        }
 
         summary: dict[str, Any] = {
             "databases_dir": str(self.databases_dir),
@@ -1041,8 +1416,10 @@ class EnterpriseTaskSynthesizer:
             "mode": mode,
             "neural_model_loaded": pipeline is not None,
             "raw_candidates_generated": len(raw_candidates),
-            "post_dedup_candidates": len(deduped),
+            "post_dedup_candidates": admitted_n,
             "admitted_tasks": admitted_n,
+            "neural_admitted": neural_admitted,
+            "catalog_admitted": catalog_admitted,
             "unique_templates": unique_templates,
             "template_uniqueness_ratio": (
                 round(unique_templates / admitted_n, 4) if admitted_n > 0 else 0.0
@@ -1053,6 +1430,8 @@ class EnterpriseTaskSynthesizer:
                 round(ddl_within_budget / admitted_n, 4) if admitted_n > 0 else 0.0
             ),
             "max_ddl_tokens": self.max_ddl_tokens,
+            "max_per_template": max_per_template,
+            "max_per_global_template": max_per_global_template,
             "dedup_telemetry": dedup_telemetry,
             "rejected_counts": dict(rejected_counts),
             "output_jsonl": str(out_path),
@@ -1064,9 +1443,11 @@ class EnterpriseTaskSynthesizer:
             json.dump(summary, f, indent=2)
 
         logger.info(
-            "Enterprise synthesis complete: %d admitted tasks across %d/%d DBs "
+            "Enterprise synthesis complete: %d admitted tasks (neural=%d, catalog=%d) across %d/%d DBs "
             "(uniqueness=%.2f%%, complex=%.2f%%, DDL<=%d=%.2f%%)",
             admitted_n,
+            neural_admitted,
+            catalog_admitted,
             unique_dbs,
             len(databases),
             summary["template_uniqueness_ratio"] * 100.0,

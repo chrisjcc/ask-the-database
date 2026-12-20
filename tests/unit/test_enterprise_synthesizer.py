@@ -207,3 +207,90 @@ def test_discover_databases_excludes_tests_solution_gold_and_deduplicates_stems(
     assert all("/tests/" not in str(p) and "/solution/" not in str(p) for p in paths)
     # Shallower top-level recharge/recharge.sqlite preferred over nested duplicate
     assert paths[1] == root / "recharge" / "recharge.sqlite"
+
+
+def test_format_subgraph_sample_rows_returns_compact_grounding(tmp_path: Path) -> None:
+    """Verify SubgraphSchemaSampler.format_subgraph_sample_rows renders compact sample values."""
+    db_path = tmp_path / "erp.sqlite"
+    _create_sample_enterprise_db(db_path)
+
+    sampler = SubgraphSchemaSampler()
+    tables = sampler.inspect_database(db_path)
+    sample_block = sampler.format_subgraph_sample_rows(
+        db_path=db_path,
+        tables=tables,
+        selected_tables=["customers", "orders"],
+        max_rows=2,
+    )
+    assert "-- Sample rows from customers:" in sample_block
+    assert "-- Sample rows from orders:" in sample_block
+    assert "EMEA" in sample_block
+    assert "order_items" not in sample_block
+
+
+def test_verify_before_dedup_recovers_backup_and_caps_global_templates(tmp_path: Path) -> None:
+    """Verify failed/empty candidates do not consume template slots and global cap bounds repeats."""
+    dbs_dir = tmp_path / "spider2_dbt"
+    dbs_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("erp_1", "erp_2", "erp_3", "erp_4"):
+        _create_sample_enterprise_db(dbs_dir / f"{name}.sqlite")
+
+    synth = EnterpriseTaskSynthesizer(databases_dir=dbs_dir, seed=42)
+
+    # First check: inject a failing (empty-result) candidate BEFORE a valid candidate sharing the
+    # exact same masked AST template on erp_1 via monkeypatching catalog generation.
+    db1 = dbs_dir / "erp_1.sqlite"
+    fake_candidates = [
+        {
+            "db_id": "erp_1",
+            "db_path": str(db1),
+            "question": "List customers in Antarctica.",
+            "gold_sql": "SELECT region, COUNT(*) AS cnt FROM customers WHERE region = 'ANTARCTICA' GROUP BY region",
+            "complexity_tier": "group_by",
+            "origin": "neural",
+        },
+        {
+            "db_id": "erp_1",
+            "db_path": str(db1),
+            "question": "Count customers in EMEA.",
+            "gold_sql": "SELECT region, COUNT(*) AS cnt FROM customers WHERE region = 'EMEA' GROUP BY region",
+            "complexity_tier": "group_by",
+            "origin": "neural",
+        },
+    ]
+
+    orig_catalog = synth._generate_catalog_candidates
+    synth._generate_catalog_candidates = (  # type: ignore[method-assign]
+        lambda db_id, db_path, tables, max_candidates_per_db=36: (
+            fake_candidates if db_id == "erp_1" else []
+        )
+    )
+    try:
+        summary = synth.synthesize(
+            output_jsonl=tmp_path / "backup_out.jsonl",
+            summary_json=tmp_path / "backup_summary.json",
+            mode="catalog",
+            max_per_template=1,
+            max_per_global_template=2,
+        )
+    finally:
+        synth._generate_catalog_candidates = orig_catalog  # type: ignore[method-assign]
+
+    assert summary["admitted_tasks"] == 1
+    assert summary["neural_admitted"] == 1
+    assert summary["rejected_counts"].get("empty_result_set", 0) == 1
+
+    # Second check: across 4 identical DBs with max_per_global_template=2, every DB is still
+    # covered while uniqueness ratio stays high (no template repeats 4x unless needed for coverage).
+    summary_cap = synth.synthesize(
+        output_jsonl=tmp_path / "cap_out.jsonl",
+        summary_json=tmp_path / "cap_summary.json",
+        mode="catalog",
+        max_candidates_per_db=36,
+        max_per_template=1,
+        max_per_global_template=2,
+    )
+    assert summary_cap["databases_covered"] == 4
+    assert summary_cap["unique_templates"] >= 8
+    assert summary_cap["template_uniqueness_ratio"] >= 0.45
+    assert summary_cap["complex_query_ratio"] >= 0.70

@@ -57,14 +57,26 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--max-candidates-per-db",
         type=int,
-        default=24,
+        default=36,
         help="Maximum catalog candidates generated per database.",
     )
     parser.add_argument(
         "--neural-proposals-per-db",
         type=int,
-        default=8,
+        default=20,
         help="Maximum neural Challenger proposals generated per database.",
+    )
+    parser.add_argument(
+        "--max-per-template",
+        type=int,
+        default=1,
+        help="Maximum admitted tasks sharing a masked AST template within the same database.",
+    )
+    parser.add_argument(
+        "--max-per-global-template",
+        type=int,
+        default=4,
+        help="Maximum admitted tasks sharing a masked AST template across all databases (0 disables).",
     )
     parser.add_argument(
         "--run-difficulty-gate",
@@ -102,6 +114,7 @@ def main() -> None:
         max_rows_per_slice=args.max_rows_per_slice,
         seed=args.seed,
     )
+    global_cap = args.max_per_global_template if args.max_per_global_template > 0 else None
     summary = synth.synthesize(
         output_jsonl=args.output_jsonl,
         summary_json=args.summary_json,
@@ -111,6 +124,8 @@ def main() -> None:
         max_candidates_per_db=args.max_candidates_per_db,
         neural_proposals_per_db=args.neural_proposals_per_db,
         run_solver_difficulty_gate=args.run_difficulty_gate,
+        max_per_template=args.max_per_template,
+        max_per_global_template=global_cap,
     )
     logger.info(
         "Saved synthesis summary to %s (%d tasks admitted).",
