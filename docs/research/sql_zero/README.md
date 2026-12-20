@@ -18,6 +18,10 @@ This directory contains the independent research documentation, feasibility anal
    - Updated v2.0.0 strategic blueprint for adapting SQL-Zero's Challenger (seeded from protocol-aligned `c6_iter_r2_grpd`) over the **49 unlabeled Spider 2.0-DBT databases**, paired with **bounded-slice Mutation Equivalence ($\mathcal{R}_{\text{TS}}$)**, **Gold-Subgraph DDL extraction**, and **Iterative Privileged GRPD (`C6-Iter`)**.
    - Phased 4-stage implementation roadmap.
 
+2. 🧪 **[SQL-Zero Enterprise MVE Acceptance Specification](../../experiments/sql_zero_enterprise_mve.md)**:
+   - Pre-registered Go/No-Go acceptance criteria (**Gates M1–M5**) for integrating `epic/sql-zero-enterprise-synthesis` (Epic [#118](https://github.com/chrisjcc/ask-the-database/issues/118), PR [#123](https://github.com/chrisjcc/ask-the-database/pull/123)) into `main`.
+   - Operational Make targets: `make synthesize-enterprise-tasks`, `make train-enterprise-grpd`, `make evaluate-sql-zero-mve`.
+
 ---
 
 ## High-Level Verdict Summary
