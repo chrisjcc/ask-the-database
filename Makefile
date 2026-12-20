@@ -28,7 +28,7 @@ DATASET_REPO ?= chrisjcc/ask-the-database
 
 .PHONY: help \
         install install-dev lint format test setup-hooks \
-        download-spider1 preprocess collect-distillation download-spider2-dbt convert-spider2-dbt test-spider2-dbt \
+        download-spider1 preprocess collect-distillation download-spider2-dbt convert-spider2-dbt test-spider2-dbt synthesize-enterprise-tasks \
         download-spider2-lite prepare-spider2-sqlite dvc-repro \
         train-sft train-filtered train-harness-zero train-grpo train-dapo train-gspo train-rlvr train-grpd \
         train-c0-sft train-c1-grpo train-c2-opd train-c3-opdvr train-c4-grpd train-c5-inv-grpd train-c6-priv-grpd \
@@ -62,6 +62,7 @@ help:
 	@echo "  make download-spider2-dbt     Download Spider 2.0-DBT DuckDB enterprise databases from HF"
 	@echo "  make convert-spider2-dbt      Convert Spider 2.0-DBT DuckDB enterprise databases to SQLite"
 	@echo "  make test-spider2-dbt         Execute Spider 2.0-DBT pipeline unit and parity tests"
+	@echo "  make synthesize-enterprise-tasks Synthesize SQL-Zero enterprise tasks over Spider 2.0-DBT"
 	@echo "  make download-spider2-lite    Download Spider 2.0-Lite SQLite databases and gold CSVs"
 	@echo "  make prepare-spider2-sqlite   Prepare and validate 135 Spider 2.0-SQLite evaluation tasks"
 	@echo "  make dvc-repro                Reproduce pipeline stages tracked in dvc.yaml"
@@ -166,6 +167,9 @@ convert-spider2-dbt:
 
 test-spider2-dbt:
 	$(PYTHON) -m pytest tests/unit/test_dbt_sqlite.py $(ARGS)
+
+synthesize-enterprise-tasks:
+	CUDA_VISIBLE_DEVICES=$${CUDA_VISIBLE_DEVICES:-0} $(PYTHON) scripts/synthesize_enterprise_tasks.py $(ARGS)
 
 download-spider2-lite:
 	$(PYTHON) scripts/download_spider2_lite.py $(ARGS)

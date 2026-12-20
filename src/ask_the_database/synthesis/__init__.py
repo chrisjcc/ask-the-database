@@ -9,15 +9,27 @@ from ask_the_database.synthesis.difficulty_gate import (
     DifficultyGate,
     DifficultyGateResult,
 )
+from ask_the_database.synthesis.enterprise_synthesizer import (
+    BoundedMutationReport,
+    BoundedSliceMutationVerifier,
+    EnterpriseTaskSynthesizer,
+    SubgraphSchemaSampler,
+    TableMetadata,
+)
 from ask_the_database.synthesis.sql_template_masker import (
     SQLTemplateAnalysis,
     SQLTemplateMasker,
 )
 
 __all__ = [
+    "BoundedMutationReport",
+    "BoundedSliceMutationVerifier",
     "ChallengerRewardBreakdown",
     "DifficultyGate",
     "DifficultyGateResult",
+    "EnterpriseTaskSynthesizer",
     "SQLTemplateAnalysis",
     "SQLTemplateMasker",
+    "SubgraphSchemaSampler",
+    "TableMetadata",
 ]
