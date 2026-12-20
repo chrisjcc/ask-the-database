@@ -173,3 +173,37 @@ def test_enterprise_task_synthesizer_end_to_end_catalog_mode(tmp_path: Path) -> 
         assert isinstance(row["gold_tables"], list) and len(row["gold_tables"]) >= 1
         assert row["gold_ddl_tokens_est"] <= 2500
         assert row["masked_template"]
+
+
+def test_discover_databases_excludes_tests_solution_gold_and_deduplicates_stems(
+    tmp_path: Path,
+) -> None:
+    """Verify discover_databases skips tests/solution gold.sqlite fixtures and duplicate stems."""
+    root = tmp_path / "spider2_dbt"
+    (root / "recharge").mkdir(parents=True)
+    _create_sample_enterprise_db(root / "recharge" / "recharge.sqlite")
+
+    dbt_asset = root / "datasets" / "spider2-dbt" / "recharge002"
+    (dbt_asset / "tests").mkdir(parents=True)
+    (dbt_asset / "solution").mkdir(parents=True)
+    (dbt_asset / "environment" / "dbt_project").mkdir(parents=True)
+    (dbt_asset / "tests" / "gold.sqlite").write_bytes(b"corrupt")
+    (dbt_asset / "solution" / "gold.sqlite").write_bytes(b"corrupt")
+    _create_sample_enterprise_db(dbt_asset / "environment" / "dbt_project" / "recharge.sqlite")
+
+    jira_asset = root / "datasets" / "spider2-dbt" / "jira001"
+    (jira_asset / "tests").mkdir(parents=True)
+    (jira_asset / "environment" / "dbt_project").mkdir(parents=True)
+    (jira_asset / "tests" / "gold.sqlite").write_bytes(b"corrupt")
+    _create_sample_enterprise_db(jira_asset / "environment" / "dbt_project" / "jira.sqlite")
+
+    synth = EnterpriseTaskSynthesizer(databases_dir=root)
+    discovered = synth.discover_databases()
+    db_ids = [db_id for db_id, _ in discovered]
+    paths = [p for _, p in discovered]
+
+    assert db_ids == ["jira", "recharge"]
+    assert all("gold.sqlite" not in str(p) for p in paths)
+    assert all("/tests/" not in str(p) and "/solution/" not in str(p) for p in paths)
+    # Shallower top-level recharge/recharge.sqlite preferred over nested duplicate
+    assert paths[1] == root / "recharge" / "recharge.sqlite"

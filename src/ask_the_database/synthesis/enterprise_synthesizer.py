@@ -507,19 +507,44 @@ class EnterpriseTaskSynthesizer:
         self.sampler = SubgraphSchemaSampler()
 
     def discover_databases(self, max_databases: int | None = None) -> list[tuple[str, Path]]:
-        """Discover all SQLite database files under databases_dir sorted deterministically."""
+        """Discover valid enterprise SQLite database files under databases_dir.
+
+        Excludes benchmark evaluation/solution fixture directories (``tests/``,
+        ``solution/``, ``solutions/``) and ``gold.sqlite`` / ``gold.db`` files, and
+        deduplicates duplicate stems (e.g. ``recharge/recharge.sqlite`` vs
+        ``recharge002/environment/dbt_project/recharge.sqlite``) so each distinct
+        enterprise schema is synthesized once cleanly.
+        """
         if not self.databases_dir.exists():
             return []
+
+        excluded_dir_names = {"tests", "test", "solution", "solutions", "gold", "__pycache__"}
+        excluded_stems = {"gold", "expected", "solution"}
+
         found: list[tuple[str, Path]] = []
         for pattern in ("**/*.sqlite", "**/*.db"):
             for p in sorted(self.databases_dir.glob(pattern)):
-                if p.is_file():
-                    found.append((p.stem, p))
-        # Deduplicate by resolved path while preserving order
-        unique: dict[Path, tuple[str, Path]] = {}
+                if not p.is_file():
+                    continue
+                rel_parts = {part.lower() for part in p.relative_to(self.databases_dir).parts[:-1]}
+                if rel_parts & excluded_dir_names:
+                    continue
+                if p.stem.lower() in excluded_stems:
+                    continue
+                found.append((p.stem, p))
+
+        # Deduplicate by lowercase db_id stem (preferring shallower / cleaner paths first)
+        found.sort(key=lambda pair: (len(pair[1].parts), str(pair[1])))
+        seen_stems: set[str] = set()
+        ordered: list[tuple[str, Path]] = []
         for db_id, p in found:
-            unique[p.resolve()] = (db_id, p)
-        ordered = list(unique.values())
+            low = db_id.lower()
+            if low in seen_stems:
+                continue
+            seen_stems.add(low)
+            ordered.append((db_id, p))
+
+        ordered.sort(key=lambda pair: pair[0].lower())
         if max_databases is not None and max_databases > 0:
             ordered = ordered[:max_databases]
         return ordered
@@ -871,14 +896,24 @@ class EnterpriseTaskSynthesizer:
         raw_candidates: list[dict[str, Any]] = []
         db_tables_cache: dict[str, dict[str, TableMetadata]] = {}
 
-        for db_id, db_path in databases:
+        logger.info(
+            "Discovered %d unique enterprise databases under %s (excluding tests/solution gold fixtures).",
+            len(databases),
+            self.databases_dir,
+        )
+
+        for idx, (db_id, db_path) in enumerate(databases, start=1):
+            db_t0 = time.monotonic()
             try:
                 tables = self.sampler.inspect_database(db_path)
                 db_tables_cache[db_id] = tables
             except Exception as exc:
-                logger.warning("Failed to inspect database %s: %s", db_path, exc)
+                logger.warning(
+                    "[%d/%d] Failed to inspect database %s: %s", idx, len(databases), db_path, exc
+                )
                 continue
 
+            before_n = len(raw_candidates)
             if mode in ("catalog", "hybrid"):
                 raw_candidates.extend(
                     self._generate_catalog_candidates(
@@ -898,6 +933,15 @@ class EnterpriseTaskSynthesizer:
                         num_proposals=neural_proposals_per_db,
                     )
                 )
+            logger.info(
+                "[%d/%d] %s (%d tables) -> +%d raw candidates (%.1fs)",
+                idx,
+                len(databases),
+                db_id,
+                len(tables),
+                len(raw_candidates) - before_n,
+                time.monotonic() - db_t0,
+            )
 
         # Stage 1: Masked-SQL-Template deduplication & gold_tables extraction
         deduped, dedup_telemetry = self.masker.deduplicate_by_db_template(
