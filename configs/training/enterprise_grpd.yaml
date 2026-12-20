@@ -1,22 +1,24 @@
 # -----------------------------------------------------------------------------
 # Enterprise Iterative Privileged GRPD Configuration (SQL-Zero Phase 3)
 # -----------------------------------------------------------------------------
-# Trains a fresh C0 Harness-Zero student on synthesized Spider 2.0-DBT enterprise
-# tasks interleaved with Spider 1.0 anchors (30% anchor mix to prevent 7B transfer
-# erosion), guided by our Phase 5B protocol-aligned 7B winner (c6_iter_r2_grpd,
-# 70.02% Spider 1.0 TS / 64.44% Spider 2.0 VA) using compact Gold-Subgraph DDL.
+# Warm-starts the student policy from our Phase 5B protocol-aligned 7B winner
+# (c6_iter_r2_grpd, 70.02% Spider 1.0 TS / 64.44% Spider 2.0 VA) and trains on
+# synthesized Spider 2.0-DBT enterprise tasks interleaved with Spider 1.0 anchors
+# (40% anchor mix at lr=5e-6 over 300 steps to prevent Spider 1.0 transfer
+# erosion while specializing on complex enterprise schemas), guided by a frozen
+# dual-adapter copy of c6_iter_r2_grpd using compact Gold-Subgraph DDL (S_gold).
 
 algorithm: "grpd"
 
 # --- Global & Checkpoint Paths ---
-model_path: "models/sft/c0_harness_zero"
+model_path: "models/rlvr/c6_iter_r2_grpd"
 output_dir: "models/rlvr/enterprise_grpd"
 train_dataset_path: "data/processed/enterprise_synthesized.jsonl"
 anchor_dataset_path: "data/processed/train.jsonl"
-anchor_mix_ratio: 0.30
+anchor_mix_ratio: 0.40
 
 # --- Training & Optimization Hyperparameters ---
-learning_rate: 1.0e-5
+learning_rate: 5.0e-6
 per_device_train_batch_size: 1
 gradient_accumulation_steps: 4
 num_train_epochs: 3
@@ -25,7 +27,7 @@ warmup_ratio: 0.1
 beta: 0.04
 bf16: false
 fp16: false
-max_steps: 250
+max_steps: 300
 
 # --- Interactive Rollouts & Environment ---
 num_rollouts_per_prompt: 4
