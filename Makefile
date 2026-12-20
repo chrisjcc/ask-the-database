@@ -34,7 +34,7 @@ DATASET_REPO ?= chrisjcc/ask-the-database
         train-c0-sft train-c1-grpo train-c2-opd train-c3-opdvr train-c4-grpd train-c5-inv-grpd train-c6-priv-grpd \
         train-c6-iter-grpd train-c6-14b-grpd train-enterprise-grpd \
         sweep \
-        smoke-eval evaluate-zero-budget-mve evaluate evaluate-spider2 test-spider2-eval evaluate-mve compare-rlvr evaluate-verifier-mve \
+        smoke-eval evaluate-zero-budget-mve evaluate evaluate-spider2 test-spider2-eval evaluate-mve compare-rlvr evaluate-verifier-mve evaluate-sql-zero-mve \
         compile-paper \
         generate-hf-cards publish-hf-cards publish-hf-model publish-hf-dataset publish-hf-release \
         run-app docker-build docker-run
@@ -101,6 +101,7 @@ help:
 	@echo "  make evaluate-mve             Adjudicate 4-condition MVE decision gates across 500 episodes"
 	@echo "  make compare-rlvr             Compare sample efficiency & asymptotic accuracy (Run A vs B)"
 	@echo "  make evaluate-verifier-mve    Adjudicate LLM-as-a-Verifier MVE decision gates & publish report"
+	@echo "  make evaluate-sql-zero-mve    Adjudicate SQL-Zero Enterprise MVE Go/No-Go gates (M1-M4)"
 	@echo ""
 	@echo "Paper & Documentation:"
 	@echo "  make compile-paper            Compile ICML white paper draft into PDF (papers/draft/main.pdf)"
@@ -338,6 +339,9 @@ compare-rlvr:
 
 evaluate-verifier-mve:
 	$(PYTHON) scripts/run_verifier_mve.py $(ARGS)
+
+evaluate-sql-zero-mve:
+	$(PYTHON) scripts/run_sql_zero_mve.py $(ARGS)
 
 compile-paper:
 	@echo "=========================================================="
