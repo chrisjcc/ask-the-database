@@ -32,7 +32,7 @@ DATASET_REPO ?= chrisjcc/ask-the-database
         download-spider2-lite prepare-spider2-sqlite dvc-repro \
         train-sft train-filtered train-harness-zero train-grpo train-dapo train-gspo train-rlvr train-grpd \
         train-c0-sft train-c1-grpo train-c2-opd train-c3-opdvr train-c4-grpd train-c5-inv-grpd train-c6-priv-grpd \
-        train-c6-iter-grpd train-c6-14b-grpd \
+        train-c6-iter-grpd train-c6-14b-grpd train-enterprise-grpd \
         sweep \
         smoke-eval evaluate-zero-budget-mve evaluate evaluate-spider2 test-spider2-eval evaluate-mve compare-rlvr evaluate-verifier-mve \
         compile-paper \
@@ -85,6 +85,7 @@ help:
 	@echo "  make train-c6-priv-grpd       Execute C6 Privileged Schema GRPD on single GPU (7B SFT Teacher)"
 	@echo "  make train-c6-iter-grpd       Execute Phase 5B Track A: Iterative C1 (68.47%) + Oracle DDL GRPD"
 	@echo "  make train-c6-14b-grpd        Execute Phase 5B Track B: External 14B Privileged Teacher GRPD"
+	@echo "  make train-enterprise-grpd    Execute SQL-Zero Phase 3: Enterprise Iterative Privileged GRPD (DBT + Spider 1.0 Mix)"
 	@echo ""
 	@echo "Hyperparameter Optimization (W&B Sweeps):"
 	@echo "  make sweep                    Launch W&B Bayesian hyperparameter sweep (FINE_TUNE_METHOD=<sft|grpo>)"
@@ -234,6 +235,9 @@ train-c6-iter-grpd:
 
 train-c6-14b-grpd:
 	CUDA_VISIBLE_DEVICES=$${CUDA_VISIBLE_DEVICES:-0,1} $(PYTHON) scripts/train_rlvr.py training=rlvr_grpd ++training.algorithm=grpd ++training.distillation.share_base_model=false ++training.distillation.teacher_model_name_or_path=Qwen/Qwen2.5-Coder-14B-Instruct ++training.distillation.teacher_device=auto ++training.distillation.privileged_schema=true ++training.distillation.gating_mode=relu ++training.output_dir=models/rlvr/c6_14b_grpd $(ARGS)
+
+train-enterprise-grpd:
+	CUDA_VISIBLE_DEVICES=$${CUDA_VISIBLE_DEVICES:-0} $(PYTHON) scripts/train_rlvr.py training=enterprise_grpd $(ARGS)
 
 # ------------------------------------------------------------
 # 4. Hyperparameter Optimization (W&B Sweeps)

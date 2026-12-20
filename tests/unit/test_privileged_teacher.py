@@ -451,3 +451,22 @@ class TestPrivilegedSchemaTeacher:
         assert isinstance(tok, DummyTokenizer)
         assert model.training is False
         assert all(not p.requires_grad for p in model.parameters())
+
+    def test_extract_schema_ddl_with_gold_tables_compact_subgraph(self, tmp_path: Path) -> None:
+        """Verify gold_tables filters DDL strictly to referenced enterprise tables."""
+        import sqlite3
+
+        db_path = tmp_path / "enterprise_wide.sqlite"
+        conn = sqlite3.connect(str(db_path))
+        conn.execute("CREATE TABLE customers (id INT PRIMARY KEY, region TEXT);")
+        conn.execute("CREATE TABLE orders (id INT PRIMARY KEY, customer_id INT, total REAL);")
+        conn.execute("CREATE TABLE audit_logs_unused (id INT PRIMARY KEY, blob_payload TEXT);")
+        conn.close()
+
+        teacher = PrivilegedSchemaTeacher(model=DummyCausalLM(), is_shared_base=True)
+        compact_ddl = teacher.extract_schema_ddl(
+            db_path=db_path, gold_tables=["customers", "orders"]
+        )
+        assert "CREATE TABLE customers" in compact_ddl
+        assert "CREATE TABLE orders" in compact_ddl
+        assert "audit_logs_unused" not in compact_ddl

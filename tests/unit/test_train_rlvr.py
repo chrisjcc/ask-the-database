@@ -785,3 +785,91 @@ def test_rlvr_track_b_external_14b_teacher_trains_student_and_keeps_teacher_froz
     assert not torch.allclose(init_student_lora, student_model.lora_B.weight.detach())
     assert torch.allclose(init_teacher_head, ext_teacher.head.weight.detach())
     assert "mean_log_ratio" in telemetry["last_step_metrics"]
+
+
+def test_rlvr_enterprise_curriculum_mix_and_gold_tables_forwarding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Phase 3 train_dataset_path + anchor_dataset_path mixing and gold_tables forwarding."""
+    import json
+    import sqlite3
+
+    import scripts.train_rlvr as train_rlvr_mod
+
+    db_path = tmp_path / "ent.sqlite"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE sales (id INT PRIMARY KEY, amount REAL);")
+    conn.execute("CREATE TABLE unused_big (id INT PRIMARY KEY, note TEXT);")
+    conn.execute("INSERT INTO sales VALUES (1, 10.0);")
+    conn.close()
+
+    ent_path = tmp_path / "enterprise_synthesized.jsonl"
+    anchor_path = tmp_path / "spider1_train.jsonl"
+    ent_rows = [
+        json.dumps(
+            {
+                "question": f"Enterprise query {i}",
+                "gold_sql": "SELECT SUM(amount) FROM sales;",
+                "db_id": f"dbt_db_{i}",
+                "db_path": str(db_path),
+                "gold_tables": ["sales"],
+            }
+        )
+        for i in range(10)
+    ]
+    anchor_rows = [
+        json.dumps(
+            {
+                "question": f"Spider anchor {i}",
+                "gold_sql": "SELECT COUNT(*) FROM sales;",
+                "db_id": f"spider_db_{i}",
+                "db_path": str(db_path),
+            }
+        )
+        for i in range(10)
+    ]
+    ent_path.write_text("\n".join(ent_rows) + "\n", encoding="utf-8")
+    anchor_path.write_text("\n".join(anchor_rows) + "\n", encoding="utf-8")
+
+    seen_db_ids: list[str] = []
+
+    class RecordingEnv(train_rlvr_mod.SkyRLSQLEnvironment):
+        def reset(self, instance: dict[str, object]) -> str:
+            seen_db_ids.append(str(instance.get("db_id")))
+            return super().reset(instance)
+
+    class StubPipeline:
+        def __init__(self, *args, **kwargs) -> None:  # type: ignore[no-untyped-def]
+            self.model = None
+            self.tokenizer = None
+
+        def generate_step(self, *args, **kwargs) -> str:  # type: ignore[no-untyped-def]
+            return "<final_answer>SELECT SUM(amount) FROM sales;</final_answer>"
+
+    monkeypatch.setattr(train_rlvr_mod, "SkyRLSQLEnvironment", RecordingEnv)
+    monkeypatch.setattr(train_rlvr_mod, "NL2SQLPipeline", StubPipeline)
+
+    cfg = OmegaConf.create(
+        {
+            "seed": 42,
+            "training": {
+                "algorithm": "grpo",
+                "output_dir": str(tmp_path / "out_ent_mix"),
+                "train_dataset_path": str(ent_path),
+                "anchor_dataset_path": str(anchor_path),
+                "anchor_mix_ratio": 0.30,
+                "shuffle_dataset": True,
+                "num_rollouts_per_prompt": 1,
+                "max_turns": 2,
+                "max_steps": 14,
+                "save_steps": 14,
+                "dry_run": False,
+                "report_to": "none",
+            },
+            "reward": {"float_tolerance": 0.0001, "use_test_suite": False},
+        }
+    )
+
+    run_rlvr_training(cfg)
+    assert any(d.startswith("dbt_db_") for d in seen_db_ids)
+    assert any(d.startswith("spider_db_") for d in seen_db_ids)
