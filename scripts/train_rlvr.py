@@ -187,7 +187,12 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
         output_dir,
     )
     processed_dir = Path(getattr(getattr(cfg, "paths", {}), "processed_dir", "data/processed"))
-    train_path = processed_dir / "train.jsonl"
+    raw_train_dataset = getattr(training_cfg, "train_dataset_path", None)
+    train_path = (
+        Path(str(raw_train_dataset))
+        if raw_train_dataset and str(raw_train_dataset).lower() not in ("none", "null")
+        else processed_dir / "train.jsonl"
+    )
 
     instances: list[dict[str, Any]] = []
     if train_path.is_file():
@@ -201,6 +206,50 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
             "Training split not found at %s. Falling back to synthetic instances.",
             train_path,
         )
+
+    # Optional curriculum mixing (e.g., synthesized Spider 2.0-DBT tasks + Spider 1.0 anchors)
+    raw_anchor_dataset = getattr(training_cfg, "anchor_dataset_path", None)
+    anchor_mix_ratio = float(getattr(training_cfg, "anchor_mix_ratio", 0.0) or 0.0)
+    if (
+        instances
+        and raw_anchor_dataset
+        and str(raw_anchor_dataset).lower() not in ("none", "null")
+        and 0.0 < anchor_mix_ratio < 1.0
+    ):
+        anchor_path = Path(str(raw_anchor_dataset))
+        if anchor_path.is_file():
+            import random
+
+            anchor_rows: list[dict[str, Any]] = []
+            with open(anchor_path, encoding="utf-8") as f:
+                for line in f:
+                    if line.strip():
+                        anchor_rows.append(json.loads(line))
+            if anchor_rows:
+                seed = int(getattr(cfg, "seed", 42))
+                rng_mix = random.Random(seed + 101)
+                rng_mix.shuffle(anchor_rows)
+                target_anchors = max(
+                    1,
+                    int(round(len(instances) * (anchor_mix_ratio / (1.0 - anchor_mix_ratio)))),
+                )
+                selected_anchors = anchor_rows[: min(target_anchors, len(anchor_rows))]
+                primary_count = len(instances)
+                instances.extend(selected_anchors)
+                logger.info(
+                    "Curriculum mix active: %d primary (%s) + %d anchor (%s) = %d total (%.1f%% anchor).",
+                    primary_count,
+                    train_path,
+                    len(selected_anchors),
+                    anchor_path,
+                    len(instances),
+                    (len(selected_anchors) / len(instances)) * 100.0,
+                )
+        else:
+            logger.warning(
+                "Configured anchor_dataset_path '%s' not found; proceeding with primary dataset only.",
+                anchor_path,
+            )
 
     if not instances:
         instances = [
@@ -652,6 +701,7 @@ def run_rlvr_training(cfg: DictConfig) -> dict[str, Any]:
                         db_id=instance.get("db_id"),
                         db_path=instance.get("db_path"),
                         privileged_schema=adapter.grpo_config.privileged_schema,
+                        gold_tables=instance.get("gold_tables"),
                     )
             except Exception as exc:
                 logger.warning("Failed to compute dynamic action masks / teacher logps: %s", exc)
