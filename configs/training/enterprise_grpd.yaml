@@ -1,0 +1,92 @@
+# -----------------------------------------------------------------------------
+# Enterprise Iterative Privileged GRPD Configuration (SQL-Zero Phase 3)
+# -----------------------------------------------------------------------------
+# Warm-starts the student policy from our Phase 5B protocol-aligned 7B winner
+# (c6_iter_r2_grpd, 70.02% Spider 1.0 TS / 64.44% Spider 2.0 VA) and trains on
+# synthesized Spider 2.0-DBT enterprise tasks interleaved with Spider 1.0 anchors
+# (40% anchor mix at lr=5e-6 over 300 steps to prevent Spider 1.0 transfer
+# erosion while specializing on complex enterprise schemas), guided by a frozen
+# dual-adapter copy of c6_iter_r2_grpd using compact Gold-Subgraph DDL (S_gold).
+
+algorithm: "grpd"
+
+# --- Global & Checkpoint Paths ---
+model_path: "models/rlvr/c6_iter_r2_grpd"
+output_dir: "models/rlvr/enterprise_grpd"
+train_dataset_path: "data/processed/enterprise_synthesized.jsonl"
+anchor_dataset_path: "data/processed/train.jsonl"
+anchor_mix_ratio: 0.40
+
+# --- Training & Optimization Hyperparameters ---
+learning_rate: 5.0e-6
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 4
+num_train_epochs: 3
+max_grad_norm: 1.0
+warmup_ratio: 0.1
+beta: 0.04
+bf16: false
+fp16: false
+max_steps: 300
+
+# --- Interactive Rollouts & Environment ---
+num_rollouts_per_prompt: 4
+num_generations: 4
+max_turns: 5
+max_completion_length: 512
+temperature: 0.7
+dry_run: false
+step_penalty: -0.05
+recovery_bonus: 0.3
+min_reward_std: 0.15       # Prevent turn-penalty advantage inversion on all-passing groups
+shuffle_dataset: true      # Deterministically shuffle across all 49 DBT + Spider 1.0 DBs
+
+# --- Distillation & Gold-Subgraph Privileged Schema Teacher ---
+distillation:
+  enabled: true
+  teacher_model_name_or_path: "Qwen/Qwen2.5-Coder-7B-Instruct"
+  teacher_adapter_path: "models/rlvr/c6_iter_r2_grpd"  # Protocol-aligned Phase 5B winner (70.02% TS)
+  teacher_device: "auto"
+  teacher_load_in_4bit: false
+  teacher_load_in_8bit: false
+  share_base_model: true   # Dual-adapter shared base (~100 MB adapter overhead, single GPU)
+  privileged_schema: true  # Injects compact Gold-Subgraph DDL (<= 2,500 tokens)
+  gating_mode: "relu"
+  weight: 0.2
+  log_ratio_clip: 2.0
+  eps: 1.0e-8
+  max_ddl_tokens: 2500
+
+# --- Logging & Checkpointing ---
+logging_steps: 1
+save_steps: 50
+save_strategy: "epoch"
+report_to: "wandb"
+wandb:
+  enabled: true
+  project: "ask-the-database"
+
+# --- Verifiable Reward Configuration ---
+rewards:
+  use_mutation_test_suite: true
+  mutation_count: 4
+  weights:
+    test_suite: 1.0
+    syntax: 0.1
+    schema: 0.1
+    efficiency: 0.05
+
+# --- PEFT / LoRA Adapter ---
+lora:
+  r: 16
+  lora_alpha: 32
+  lora_dropout: 0.05
+  bias: "none"
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"

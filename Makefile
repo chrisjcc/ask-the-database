@@ -28,13 +28,13 @@ DATASET_REPO ?= chrisjcc/ask-the-database
 
 .PHONY: help \
         install install-dev lint format test setup-hooks \
-        download-spider1 preprocess collect-distillation download-spider2-dbt convert-spider2-dbt test-spider2-dbt \
+        download-spider1 preprocess collect-distillation download-spider2-dbt convert-spider2-dbt test-spider2-dbt synthesize-enterprise-tasks \
         download-spider2-lite prepare-spider2-sqlite dvc-repro \
         train-sft train-filtered train-harness-zero train-grpo train-dapo train-gspo train-rlvr train-grpd \
         train-c0-sft train-c1-grpo train-c2-opd train-c3-opdvr train-c4-grpd train-c5-inv-grpd train-c6-priv-grpd \
-        train-c6-iter-grpd train-c6-14b-grpd \
+        train-c6-iter-grpd train-c6-14b-grpd train-enterprise-grpd \
         sweep \
-        smoke-eval evaluate-zero-budget-mve evaluate evaluate-spider2 test-spider2-eval evaluate-mve compare-rlvr evaluate-verifier-mve \
+        smoke-eval evaluate-zero-budget-mve evaluate evaluate-spider2 test-spider2-eval evaluate-mve compare-rlvr evaluate-verifier-mve evaluate-sql-zero-mve \
         compile-paper \
         generate-hf-cards publish-hf-cards publish-hf-model publish-hf-dataset publish-hf-release \
         run-app docker-build docker-run
@@ -62,6 +62,7 @@ help:
 	@echo "  make download-spider2-dbt     Download Spider 2.0-DBT DuckDB enterprise databases from HF"
 	@echo "  make convert-spider2-dbt      Convert Spider 2.0-DBT DuckDB enterprise databases to SQLite"
 	@echo "  make test-spider2-dbt         Execute Spider 2.0-DBT pipeline unit and parity tests"
+	@echo "  make synthesize-enterprise-tasks Synthesize SQL-Zero enterprise tasks over Spider 2.0-DBT"
 	@echo "  make download-spider2-lite    Download Spider 2.0-Lite SQLite databases and gold CSVs"
 	@echo "  make prepare-spider2-sqlite   Prepare and validate 135 Spider 2.0-SQLite evaluation tasks"
 	@echo "  make dvc-repro                Reproduce pipeline stages tracked in dvc.yaml"
@@ -84,6 +85,7 @@ help:
 	@echo "  make train-c6-priv-grpd       Execute C6 Privileged Schema GRPD on single GPU (7B SFT Teacher)"
 	@echo "  make train-c6-iter-grpd       Execute Phase 5B Track A: Iterative C1 (68.47%) + Oracle DDL GRPD"
 	@echo "  make train-c6-14b-grpd        Execute Phase 5B Track B: External 14B Privileged Teacher GRPD"
+	@echo "  make train-enterprise-grpd    Execute SQL-Zero Phase 3: Enterprise Iterative Privileged GRPD (DBT + Spider 1.0 Mix)"
 	@echo ""
 	@echo "Hyperparameter Optimization (W&B Sweeps):"
 	@echo "  make sweep                    Launch W&B Bayesian hyperparameter sweep (FINE_TUNE_METHOD=<sft|grpo>)"
@@ -99,6 +101,7 @@ help:
 	@echo "  make evaluate-mve             Adjudicate 4-condition MVE decision gates across 500 episodes"
 	@echo "  make compare-rlvr             Compare sample efficiency & asymptotic accuracy (Run A vs B)"
 	@echo "  make evaluate-verifier-mve    Adjudicate LLM-as-a-Verifier MVE decision gates & publish report"
+	@echo "  make evaluate-sql-zero-mve    Adjudicate SQL-Zero Enterprise MVE Go/No-Go gates (M1-M4)"
 	@echo ""
 	@echo "Paper & Documentation:"
 	@echo "  make compile-paper            Compile ICML white paper draft into PDF (papers/draft/main.pdf)"
@@ -167,6 +170,9 @@ convert-spider2-dbt:
 test-spider2-dbt:
 	$(PYTHON) -m pytest tests/unit/test_dbt_sqlite.py $(ARGS)
 
+synthesize-enterprise-tasks:
+	CUDA_VISIBLE_DEVICES=$${CUDA_VISIBLE_DEVICES:-0} $(PYTHON) scripts/synthesize_enterprise_tasks.py $(ARGS)
+
 download-spider2-lite:
 	$(PYTHON) scripts/download_spider2_lite.py $(ARGS)
 
@@ -230,6 +236,9 @@ train-c6-iter-grpd:
 
 train-c6-14b-grpd:
 	CUDA_VISIBLE_DEVICES=$${CUDA_VISIBLE_DEVICES:-0,1} $(PYTHON) scripts/train_rlvr.py training=rlvr_grpd ++training.algorithm=grpd ++training.distillation.share_base_model=false ++training.distillation.teacher_model_name_or_path=Qwen/Qwen2.5-Coder-14B-Instruct ++training.distillation.teacher_device=auto ++training.distillation.privileged_schema=true ++training.distillation.gating_mode=relu ++training.output_dir=models/rlvr/c6_14b_grpd $(ARGS)
+
+train-enterprise-grpd:
+	CUDA_VISIBLE_DEVICES=$${CUDA_VISIBLE_DEVICES:-0} $(PYTHON) scripts/train_rlvr.py training=enterprise_grpd $(ARGS)
 
 # ------------------------------------------------------------
 # 4. Hyperparameter Optimization (W&B Sweeps)
@@ -330,6 +339,9 @@ compare-rlvr:
 
 evaluate-verifier-mve:
 	$(PYTHON) scripts/run_verifier_mve.py $(ARGS)
+
+evaluate-sql-zero-mve:
+	$(PYTHON) scripts/run_sql_zero_mve.py $(ARGS)
 
 compile-paper:
 	@echo "=========================================================="

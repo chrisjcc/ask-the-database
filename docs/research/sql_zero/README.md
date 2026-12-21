@@ -18,6 +18,15 @@ This directory contains the independent research documentation, feasibility anal
    - Updated v2.0.0 strategic blueprint for adapting SQL-Zero's Challenger (seeded from protocol-aligned `c6_iter_r2_grpd`) over the **49 unlabeled Spider 2.0-DBT databases**, paired with **bounded-slice Mutation Equivalence ($\mathcal{R}_{\text{TS}}$)**, **Gold-Subgraph DDL extraction**, and **Iterative Privileged GRPD (`C6-Iter`)**.
    - Phased 4-stage implementation roadmap.
 
+2. 🧪 **[SQL-Zero Enterprise MVE Acceptance Specification & Live Results](../../experiments/sql_zero_enterprise_mve.md)**:
+   - Pre-registered Go/No-Go acceptance criteria (**Gates M1–M5**) and **live DESY empirical results** for `epic/sql-zero-enterprise-synthesis` (Epic [#118](https://github.com/chrisjcc/ask-the-database/issues/118), PR [#123](https://github.com/chrisjcc/ask-the-database/pull/123)).
+   - **Live MVE Outcome (`ITERATE`, 4/5 Gates PASSED)**:
+     - **M1 (`PASS`)**: `605` mutation-verified tasks (`91.4%` neural Challenger) across `47/49` DBT DBs, `85.79%` global template uniqueness, `89.75%` complex enterprise SQL, `100.0%` Gold-Subgraph DDL `<= 2,500` tokens.
+     - **M2 (`ITERATE`)**: Spider 2.0-SQLite VA lifted `+4.45 pp` (`64.44% -> 68.89%`; VA `PASS`), while EX remained capped at `2.96%` (`4/135`) due to isolated Spider 2.0 harness ceilings (tracked in follow-up Issue [#128](https://github.com/chrisjcc/ask-the-database/issues/128)).
+     - **M3 (`PASS`)**: Warm-Start Enterprise GRPD (`c6_iter_r2_grpd` init, `lr=5e-6`, `40%` anchor mix) retained exact **`70.02%` Spider 1.0 Dev TS** (`+0.00 pp`), hit a new project high **`95.55%` VA** (`+0.39 pp`), and lifted MRR to **`1.10%`**.
+     - **M4 & M5 (`PASS`)**: `35/35` golden smoke gate in `69 ms`, `380/380` unit/integration tests passing.
+   - Operational Make targets: `make synthesize-enterprise-tasks`, `make train-enterprise-grpd`, `make evaluate-sql-zero-mve`.
+
 ---
 
 ## High-Level Verdict Summary
@@ -26,6 +35,6 @@ This directory contains the independent research documentation, feasibility anal
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | **SQL-Zero** | Zero-Annotation Proposer–Solver Self-Play | ❌ Incompatible (Monolithic DDL) | ❌ None (Greedy single-pass) | ❌ Low (Single DB state) | +6.6 to +7.3 on BIRD; plateaus after It 1; collapses on 7B transfer |
 | **HarnessSQL** | Teacher Rejection SFT + Distributed RL | ✅ Supported (DSH-SQL POMDP) | ❌ None (Greedy single-pass) | ❌ Low (Single DB state) | SOTA on Spider 2.0-SQLite; high compute & teacher cost |
-| **AskTheDatabase** | Harness-Zero + Iterative Privileged GRPD (`C6-Iter`) | ✅ Supported (Tool Registry POMDP) | ✅ Continuous Logit Tournaments | ✅ Absolute (Mutation Equivalence $\mathcal{R}_{\text{TS}}$) | **70.02% TS / 73.89% EX / 95.16% VA** on Spider 1.0 (`98.37%` 14B parity); **`64.44% VA / 2.96% EX`** zero-shot Spider 2.0-SQLite; ~24 ms micro-harness |
+| **AskTheDatabase** | Harness-Zero + Iterative Privileged GRPD (`C6-Iter` & Enterprise GRPD) | ✅ Supported (Tool Registry POMDP + Gold-Subgraph DDL) | ✅ Continuous Logit Tournaments | ✅ Absolute (Bounded-Slice Mutation $\mathcal{R}_{\text{TS}}$) | **70.02% TS / 73.69% EX / 95.55% VA** on Spider 1.0 (zero forgetting); **`68.89% VA / 2.96% EX`** Spider 2.0-SQLite (`605` verified DBT tasks); ~69 ms micro-harness |
 
 **Recommendation (v2.0.0)**: **Selectively adapt SQL-Zero's Adversarial Challenger difficulty gating (`d(k)` peaking at `k=1`) and masked-template deduplication—seeded from protocol-aligned `c6_iter_r2_grpd` (`64.44% VA` on Spider 2.0)—to autonomously synthesize enterprise tasks over the 49 unlabeled Spider 2.0-DBT databases, then train via Iterative Privileged GRPD (`C6-Iter`) with Gold-Subgraph DDL extraction and bounded-slice Mutation Equivalence ($\mathcal{R}_{\text{TS}}$).**

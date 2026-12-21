@@ -147,8 +147,14 @@ class PrivilegedSchemaTeacher:
         self,
         db_id: str | None = None,
         db_path: str | Path | None = None,
+        gold_tables: list[str] | None = None,
     ) -> str:
-        """Extract schema DDL summary using SchemaManager."""
+        """Extract schema DDL summary using SchemaManager, optionally filtered to gold_tables.
+
+        When ``gold_tables`` is provided (e.g. from SQL-Zero enterprise task synthesis over
+        20-80+ table Spider 2.0-DBT schemas), extracts compact Gold-Subgraph DDL containing
+        only the referenced physical tables so teacher prompts remain within ``max_ddl_tokens``.
+        """
         resolved_path: Path | None = None
         if db_path:
             resolved_path = Path(db_path)
@@ -156,6 +162,32 @@ class PrivilegedSchemaTeacher:
             resolved_path = self.resolve_database_path(db_id)
 
         if resolved_path and resolved_path.exists():
+            if gold_tables:
+                try:
+                    import sqlite3
+
+                    wanted = {t.lower() for t in gold_tables if t}
+                    conn = sqlite3.connect(f"file:{resolved_path.resolve()}?mode=ro", uri=True)
+                    try:
+                        rows = conn.execute(
+                            "SELECT name, sql FROM sqlite_master "
+                            "WHERE type='table' AND sql IS NOT NULL ORDER BY name"
+                        ).fetchall()
+                    finally:
+                        conn.close()
+                    selected_ddls = [
+                        str(ddl).strip() for name, ddl in rows if str(name).lower() in wanted
+                    ]
+                    if selected_ddls:
+                        return "\n\n".join(selected_ddls)
+                except Exception as e:
+                    logger.warning(
+                        "Failed to extract Gold-Subgraph DDL for %s from %s: %s; falling back to full schema.",
+                        gold_tables,
+                        resolved_path,
+                        e,
+                    )
+
             try:
                 manager = SchemaManager(str(resolved_path))
                 return manager.get_schema_summary()
@@ -215,6 +247,7 @@ class PrivilegedSchemaTeacher:
         db_id: str | None = None,
         schema_ddl: str | None = None,
         db_path: str | Path | None = None,
+        gold_tables: list[str] | None = None,
     ) -> str:
         """Construct the privileged teacher prompt by injecting database DDL schema.
 
@@ -223,11 +256,14 @@ class PrivilegedSchemaTeacher:
             db_id: Optional database identifier to resolve schema if schema_ddl not provided.
             schema_ddl: Optional pre-extracted raw or summarized schema DDL.
             db_path: Optional path to SQLite database.
+            gold_tables: Optional list of gold-referenced table names for compact Gold-Subgraph DDL.
 
         Returns:
             Privileged prompt with embedded schema context.
         """
-        raw_ddl = schema_ddl or self.extract_schema_ddl(db_id=db_id, db_path=db_path)
+        raw_ddl = schema_ddl or self.extract_schema_ddl(
+            db_id=db_id, db_path=db_path, gold_tables=gold_tables
+        )
         formatted_ddl = self.truncate_ddl_if_needed(raw_ddl)
 
         if not formatted_ddl:
@@ -363,11 +399,13 @@ class PrivilegedSchemaTeacher:
         schema_ddl: str | None = None,
         privileged_schema: bool = False,
         max_teacher_length: int = 2048,
+        gold_tables: list[str] | None = None,
     ) -> torch.Tensor:
         """Compute teacher token log-probabilities aligned 1-to-1 with student_padded_ids.
 
         When ``privileged_schema=True`` and a database schema DDL is available, injects
-        the oracle DDL into the teacher's system turn via :meth:`prepare_privileged_prompt`,
+        the oracle DDL (optionally restricted to ``gold_tables`` for compact enterprise
+        Gold-Subgraph DDL) into the teacher's system turn via :meth:`prepare_privileged_prompt`,
         scores the privileged trajectory, and aligns the suffix token log-probabilities back
         to the exact token positions of ``student_padded_ids[:, 1:]``.
 
@@ -379,6 +417,7 @@ class PrivilegedSchemaTeacher:
             schema_ddl: Optional pre-extracted DDL string.
             privileged_schema: If True, inject full DDL schema into teacher system prompt.
             max_teacher_length: Upper token limit for privileged teacher context.
+            gold_tables: Optional table whitelist for compact Gold-Subgraph DDL extraction.
 
         Returns:
             Aligned teacher token log-probabilities of shape (B, L_s - 1).
@@ -386,7 +425,9 @@ class PrivilegedSchemaTeacher:
         if not privileged_schema or self.tokenizer is None:
             return self.compute_action_logprobs(input_ids=student_padded_ids)
 
-        raw_ddl = schema_ddl or self.extract_schema_ddl(db_id=db_id, db_path=db_path)
+        raw_ddl = schema_ddl or self.extract_schema_ddl(
+            db_id=db_id, db_path=db_path, gold_tables=gold_tables
+        )
         formatted_ddl = self.truncate_ddl_if_needed(raw_ddl)
         if not formatted_ddl:
             return self.compute_action_logprobs(input_ids=student_padded_ids)
