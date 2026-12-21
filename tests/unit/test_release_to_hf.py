@@ -110,3 +110,91 @@ def test_run_deployment_pipeline_checkpoint_filtering(tmp_path: Path, monkeypatc
     assert mock_hf_api.upload_folder.call_count == 1
     _, kwargs_included = mock_hf_api.upload_folder.call_args
     assert "checkpoint-*" not in kwargs_included["ignore_patterns"]
+
+
+def test_generate_enterprise_grpd_model_and_dataset_cards(tmp_path: Path) -> None:
+    """Verify enterprise_grpd model card & enterprise_synthesized dataset card telemetry."""
+    import json
+
+    sp1_path = tmp_path / "eval_spider1_enterprise_grpd.json"
+    sp1_path.write_text(
+        json.dumps(
+            {
+                "spider": {
+                    "total_samples": 1034,
+                    "test_suite_accuracy_ts": 70.02,
+                    "execution_accuracy_ex": 73.69,
+                    "valid_execution_rate_va": 95.55,
+                    "recovery_rate_mrr": 1.1,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    sp2_path = tmp_path / "eval_spider2_enterprise_grpd.json"
+    sp2_path.write_text(
+        json.dumps(
+            {
+                "spider2_sqlite": {
+                    "total_samples": 135,
+                    "test_suite_accuracy_ts": 2.96,
+                    "execution_accuracy_ex": 2.96,
+                    "valid_execution_rate_va": 68.89,
+                    "recovery_rate_mrr": 0.0,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    synth_path = tmp_path / "enterprise_synthesis_summary.json"
+    synth_path.write_text(
+        json.dumps(
+            {
+                "databases_discovered": 49,
+                "databases_covered": 47,
+                "admitted_tasks": 605,
+                "neural_admitted": 553,
+                "catalog_admitted": 52,
+                "unique_templates": 519,
+                "template_uniqueness_ratio": 0.8579,
+                "complex_query_count": 543,
+                "complex_query_ratio": 0.8975,
+                "ddl_within_budget_ratio": 1.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    out_dir = tmp_path / "cards"
+    args = argparse.Namespace(
+        output_dir=str(out_dir),
+        card_type="all",
+        summary_json=str(sp1_path),
+        spider2_summary_json=str(sp2_path),
+        synthesis_summary_json=str(synth_path),
+        dataset_repo="chrisjcc/ask-the-database",
+        model_repo="chrisjcc/ask-the-database",
+        model_variant="enterprise_grpd",
+        base_model="Qwen/Qwen2.5-Coder-7B-Instruct",
+        release_tag="v2.0.0",
+    )
+    cli_generate_cards(args)
+
+    model_card = (out_dir / "MODEL_README.md").read_text(encoding="utf-8")
+    assert "enterprise_grpd" in model_card
+    assert "70.02%" in model_card
+    assert "73.69%" in model_card
+    assert "95.55%" in model_card
+    assert "68.89%" in model_card
+    assert "98.37%" in model_card
+    assert "NL2SQLPipeline" in model_card
+    assert "PeftModel" in model_card
+
+    dataset_card = (out_dir / "DATASET_README.md").read_text(encoding="utf-8")
+    assert "enterprise_synthesized" in dataset_card
+    assert "605" in dataset_card
+    assert "553" in dataset_card
+    assert "47 / 49" in dataset_card
+    assert "85.79%" in dataset_card
+    assert "89.75%" in dataset_card
+    assert "100.0%" in dataset_card
