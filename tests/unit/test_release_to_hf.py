@@ -192,6 +192,9 @@ def test_generate_enterprise_grpd_model_and_dataset_cards(tmp_path: Path) -> Non
 
     dataset_card = (out_dir / "DATASET_README.md").read_text(encoding="utf-8")
     assert "enterprise_synthesized" in dataset_card
+    assert "spider2_sqlite.jsonl" in dataset_card
+    assert "reviewed_trajectories/train-*" not in dataset_card
+    assert "filtered_rollouts/train-*" not in dataset_card
     assert "605" in dataset_card
     assert "553" in dataset_card
     assert "47 / 49" in dataset_card
