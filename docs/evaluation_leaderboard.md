@@ -11,7 +11,7 @@
 
 This leaderboard aggregates **100% live neural inference evaluations** executed on NVIDIA RTX A6000 GPUs across three progressive research milestones for **AskTheDatabase**:
 1. **Phase 5A (7-Condition Shuffled OPDVR / GRPD Study)** — establishes the multi-turn RLVR (`C1`) baseline (`68.47%` TS), validates sign-aligned ReLU gating polarity (`C5` negative control = `46.81%` TS), proves Privileged Oracle DDL transfer (`C6 > C4` by `+4.64 pp` TS), and uncovers Weak-Teacher ReLU Asymmetry ($\pi_T \ll \pi_\theta$).
-2. **Phase 5B (4-Teacher Privileged Schema Ablation)** — proves **protocol alignment beats raw parameter scale** (`+15.86 pp` TS over unaligned `14B`) and validates **Iterative Privileged Self-Distillation (`C6-Iter-R2`)** at **`70.02%` TS / `73.89%` EX / `95.16%` VA** (**`98.37%`** of the `71.18%` 14B GRPO reference — **live H1–H4 `PASSED`**).
+2. **Phase 5B (4-Teacher Privileged Schema Ablation)** — isolates XML tool-protocol alignment from teacher scale (`+7.35 pp` TS for a zero-RL 7B SFT teacher vs. unaligned external `14B`, widening to `+15.86 pp` combined with iterative RL) and validates **Iterative Privileged Self-Distillation (`C6-Iter-R2`)** at **`70.02%` TS / `73.89%` EX / `95.16%` VA** (**`98.37%`** of the pre-registered `71.18%` 14B GRPO reference — **live H1–H4 `PASSED`**).
 3. **SQL-Zero Enterprise Task Synthesis & Warm-Start Enterprise GRPD** — synthesizes **`605`** mutation-verified enterprise tasks across **`47 / 49`** unlabeled Spider 2.0-DBT databases (Gate M1 **PASSED**) and trains **`enterprise_grpd`**, preserving **exact `70.02%` Spider 1.0 Dev TS** (zero forgetting), hitting an all-time high **`95.55%` Spider 1.0 VA** (`1.10%` MRR), and lifting **Spider 2.0-SQLite VA by `+4.45 pp`** (`64.44%` $\to$ **`68.89%`**).
 
 ---
@@ -41,6 +41,9 @@ All models were evaluated with `max_turns = 5` using live multi-turn SQLite sand
 | `c6_iter_grpd` | Frozen 7B `C1` RL (`68.47%`) + Oracle DDL (Track A R1) | `69.54%` | `73.21%` | `94.58%` | `0.36%` | `97.70%` | Phase 5B R1 |
 | `c6_iter_r2_grpd` | Frozen 7B `R1` (`69.54%`) + Oracle DDL (Track A R2) | **`70.02%`** | **`73.89%`** | `95.16%` | `0.00%` | **`98.37%`** | **Phase 5B H1–H4 PASS** |
 | **`enterprise_grpd`** *(Promoted)* | Warm-start `c6_iter_r2_grpd` + Frozen Gold-Subgraph DDL (`605` DBT tasks + `40%` Spider 1.0 anchors) | **`70.02%`** | `73.69%` | **`95.55%`** *(All-time high)* | **`1.10%`** | **`98.37%`** | **HF Production (`v2.0.0`)** |
+
+> [!NOTE]
+> **Clarification on the `71.18%` 14B Parity Reference (`MODEL_14B_GRPO_ACC`)**: We did **not** train or evaluate a 14B Pure GRPO model live—`71.18%` TS is a pre-registered calibration reference estimate (while `c6_14b_grpd = 54.16%` TS *was* a live dual-GPU run using frozen `Qwen/Qwen2.5-Coder-14B-Instruct` as a privileged teacher). A live 14B Pure GRPO model's actual performance would depend on **XML tool-protocol alignment** (Harness-Zero SFT): raw unaligned 14B-Instruct would likely underperform due to `<tool>`/`<final_answer>` grammar mismatch (seen in `c6_14b_grpd`'s `-0.65` to `-1.21` nats/token log-ratios), whereas a protocol-aligned 14B SFT $\to$ Pure GRPO run reaching `~71%` TS (`+2.5` to `+3.5 pp` over our live aligned 7B `C1 = 68.47%`) is a plausible—though empirically unverified—extrapolation.
 
 ---
 
@@ -84,7 +87,7 @@ Evaluated under `max_turns = 5` across 135 real-world multi-table SQLite enterpr
 
 ## 5. Key Empirical Findings & References
 
-1. **Protocol Alignment Beats Raw Parameter Scale (`+15.86 pp` TS)**: An unaligned external `14B` teacher (`c6_14b_grpd`, `54.16%` TS) degraded student accuracy by `-15.86 pp` relative to a protocol-aligned `7B` iterative self-teacher (`c6_iter_r2_grpd`, `70.02%` TS) because unaligned log-probabilities systematically penalized valid `<tool>` / `<final_answer>` XML grammar.
+1. **Protocol Alignment Isolated from Teacher Scale (`+7.35 pp` TS; `+15.86 pp` Combined with Iterative RL)**: An unaligned external `14B` teacher (`c6_14b_grpd`, `54.16%` TS) fell `-7.35 pp` TS (`-11.71 pp` VA) below even the zero-RL 7B SFT teacher (`61.51%`, isolating `<tool>`/`<final_answer>` XML protocol alignment) and `-15.86 pp` below the iterative 7B RL self-teacher (`c6_iter_r2_grpd`, `70.02%` TS) because unaligned log-probabilities systematically penalized valid XML tool grammar.
 2. **Iterative Privileged Self-Distillation Clears 14B Scale Parity on 1× 7B GPU**: Upgrading the frozen shared-base teacher monotonically lifted Spider 1.0 Dev TS from `61.51%` (`C0` teacher) $\to$ `69.54%` (`C1` teacher) $\to$ **`70.02%`** (`R1` teacher), surpassing the `98.0%` (`69.76%` TS) H4 parity bar at **`98.37%`** with only `~100 MB` dual-adapter overhead.
 3. **Zero-Forgetting Enterprise Adaptation via Warm-Start Gold-Subgraph GRPD**: Initializing from `c6_iter_r2_grpd` (`lr = 5e-6`, `40%` Spider 1.0 anchor mix, `300` steps) with a frozen dual-adapter Gold-Subgraph DDL teacher over `605` verified DBT tasks retained exact **`70.02%` Spider 1.0 TS**, raised Spider 1.0 VA to a new high of **`95.55%`** (`1.10%` MRR), and lifted Spider 2.0-SQLite VA by **`+4.45 pp`** (`64.44%` $\to$ **`68.89%`**).
 
