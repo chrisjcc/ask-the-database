@@ -98,9 +98,14 @@ To test the Phase 5A prerequisite ($\pi_T > \pi_\theta$) and isolate the indepen
 
 *(Reference anchors on the same Spider 1.0 Dev $N = 1{,}034$ split: `C0 SFT Baseline = 47.10% TS / 49.71% EX / 68.67% VA`; `C1 Pure RLVR (GRPO) = 68.47% TS / 72.92% EX / 94.68% VA`.)*
 
-### 5.1 Finding 1 — Protocol Alignment Beats Raw Parameter Scale (`+15.86 pp TS`, `+23.21 pp VA`)
+> [!NOTE]
+> **Provenance of the `71.18%` H4 14B Pure GRPO Parity Reference (`MODEL_14B_GRPO_ACC`)**: We never trained or evaluated a 14B Pure GRPO model live—`71.18%` TS is a **pre-registered calibration reference estimate** fixed upfront during the Phase 5 Feasibility Gate (whereas the `54.16%` `c6_14b_grpd` Track B result *was* a live dual-GPU run using frozen `Qwen/Qwen2.5-Coder-14B-Instruct` as a privileged teacher). How a live 14B Pure GRPO model would actually perform depends on **XML tool-protocol alignment** (Harness-Zero SFT on `<tool>` / `<final_answer>` grammar):
+> - **Without protocol alignment** (raw `Qwen2.5-Coder-14B-Instruct` straight into Pure GRPO): likely performs far worse than `71.18%` due to cold-start XML grammar mismatch (evidenced by `c6_14b_grpd`'s `-0.65` to `-1.21` nats/token log-ratios).
+> - **With protocol alignment first** (Harness-Zero SFT 14B $\to$ Pure GRPO 14B): given our live protocol-aligned 7B `C1 = 68.47%` TS, `~71%` TS (`+2.5` to `+3.5 pp` over 7B) is a realistic—though empirically unverified—extrapolation until a 14B SFT + 14B GRPO run is trained.
 
-Doubling teacher parameter count to `14B` **actively degraded** student performance when the external teacher was not SFT-aligned to our `<tool>` / `<final_answer>` XML protocol: `C6-14B` (`54.16% TS`, `71.95% VA`) fell **-7.35 pp below** even the weak 7B SFT teacher (`61.51%`), **-14.31 pp below** Pure RLVR (`68.47%`), and **-15.86 pp below** Iterative 7B Round 2 (`70.02%`).
+### 5.1 Finding 1 — Protocol Alignment Isolated from Teacher Scale (`+7.35 pp` TS; `+15.86 pp` Combined with Iterative RL)
+
+Doubling teacher parameter count to `14B` **actively degraded** student performance when the external teacher was not SFT-aligned to our `<tool>` / `<final_answer>` XML protocol: `C6-14B` (`54.16% TS`, `71.95% VA`) fell **-7.35 pp TS (-11.71 pp VA) below** even the zero-RL 7B SFT teacher (`61.51%`, cleanly isolating protocol alignment without RL confounding), **-14.31 pp below** Pure RLVR (`68.47%`), and **-15.86 pp below** Iterative 7B Round 2 (`70.02%`, combining protocol alignment `+7.35 pp` with iterative RL teacher upgrading `+8.51 pp`).
 
 Live distillation telemetry exposed the exact mechanism:
 - Raw `Qwen/Qwen2.5-Coder-14B-Instruct` scored student multi-turn XML trajectories at **`LogRatio ≈ -0.65 to -1.21`** nats/token.
