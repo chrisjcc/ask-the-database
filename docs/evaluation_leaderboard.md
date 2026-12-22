@@ -1,35 +1,94 @@
-# AskTheDatabase: Systematic Ablation & Benchmark Report
+# AskTheDatabase: Live Empirical Evaluation Leaderboard & Ablation Report
+
+**Last Updated**: December 21, 2026 (`v2.0.0`)  
+**Backbone**: `Qwen/Qwen2.5-Coder-7B-Instruct` (`bfloat16`, PEFT LoRA `r=16, alpha=32, dropout=0.05`)  
+**Promoted Production Checkpoint**: [`chrisjcc/ask-the-database`](https://huggingface.co/chrisjcc/ask-the-database) (`models/rlvr/enterprise_grpd`)  
+**Published Dataset Repository**: [`chrisjcc/ask-the-database`](https://huggingface.co/datasets/chrisjcc/ask-the-database) (`enterprise_synthesized`, `spider`, `spider2_sqlite`)
+
+---
 
 ## 1. Executive Summary
-This report details the empirical findings from deploying **AskTheDatabase**, a multi-turn reinforcement learning framework with verifiable rewards (RLVR) based on the SkyRL-Agent architecture. Evaluations measure execution accuracy, test-suite robustness, and self-correction across canonical and perturbed text-to-SQL benchmarks.
 
-## 2. Policy Progression & Ablation Leaderboard
+This leaderboard aggregates **100% live neural inference evaluations** executed on NVIDIA RTX A6000 GPUs across three progressive research milestones for **AskTheDatabase**:
+1. **Phase 5A (7-Condition Shuffled OPDVR / GRPD Study)** — establishes the multi-turn RLVR (`C1`) baseline (`68.47%` TS), validates sign-aligned ReLU gating polarity (`C5` negative control = `46.81%` TS), proves Privileged Oracle DDL transfer (`C6 > C4` by `+4.64 pp` TS), and uncovers Weak-Teacher ReLU Asymmetry ($\pi_T \ll \pi_\theta$).
+2. **Phase 5B (4-Teacher Privileged Schema Ablation)** — proves **protocol alignment beats raw parameter scale** (`+15.86 pp` TS over unaligned `14B`) and validates **Iterative Privileged Self-Distillation (`C6-Iter-R2`)** at **`70.02%` TS / `73.89%` EX / `95.16%` VA** (**`98.37%`** of the `71.18%` 14B GRPO reference — **live H1–H4 `PASSED`**).
+3. **SQL-Zero Enterprise Task Synthesis & Warm-Start Enterprise GRPD** — synthesizes **`605`** mutation-verified enterprise tasks across **`47 / 49`** unlabeled Spider 2.0-DBT databases (Gate M1 **PASSED**) and trains **`enterprise_grpd`**, preserving **exact `70.02%` Spider 1.0 Dev TS** (zero forgetting), hitting an all-time high **`95.55%` Spider 1.0 VA** (`1.10%` MRR), and lifting **Spider 2.0-SQLite VA by `+4.45 pp`** (`64.44%` $\to$ **`68.89%`**).
 
-Comparison of iterative post-training regimes on the Spider benchmark suite. Test-suite (TS) accuracy evaluates semantic correctness across ephemeral database mutations to filter out false positives.
+---
 
-| Model / Post-Training Regime | Test-Suite Acc (TS) | Execution Acc (EX) | Valid Rate (VA) | Recovery Rate (MRR) |
-| :--- | :---: | :---: | :---: | :---: |
-| **Base Pretrained (Qwen2.5-Coder-7B)** | **54.2%** | 59.8% | 82.4% | 0.0% |
-| **SFT Warmup Baseline** | **68.5%** | 74.1% | 93.6% | 0.0% |
-| **Single-Turn GRPO Baseline** | **76.4%** | 81.2% | 96.8% | 0.0% |
-| **Multi-Turn SkyRL-Agent (Ours)** | **84.7%** | 88.5% | 99.2% | 46.3% |
+## 2. Spider 1.0 Dev Master Leaderboard ($N = 1{,}034$, 20 Unseen Databases)
 
-## 3. Cross-Domain Robustness Leaderboard
+All models were evaluated with `max_turns = 5` using live multi-turn SQLite sandbox interaction (`inspect_schema`, `sample_data`, `execute_sql`) and full mutation Test-Suite Accuracy (`TS`).
 
-Performance across domain-knowledge shifts (Spider-DK), synonym perturbations (Spider-Syn), and realistic un-hinted queries (Spider-Realistic).
+### 2.1 Phase 5A: 7-Condition Shuffled Study (Frozen 7B `C0` SFT Teacher)
 
-| Benchmark Split | Total Samples | Test-Suite Acc (TS) | Execution Acc (EX) | Valid Rate (VA) | Recovery Rate (MRR) |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| *No evaluation runs recorded yet* | - | - | - | - | - |
+| Condition | Model / Post-Training Regime | Test-Suite Acc (`TS`) | Execution Acc (`EX`) | Valid SQL Rate (`VA`) | Recovery (`MRR`) | $\Delta$ `TS` vs. `C0` |
+| :---: | :--- | :---: | :---: | :---: | :---: | :---: |
+| **C0** | Harness-Zero SFT Baseline (`c0_harness_zero`) | `47.10%` | `49.71%` | `68.67%` | `0.38%` | — |
+| **C1** | Pure RLVR — GRPO (`c1_pure_grpo`) | **`68.47%`** | **`72.92%`** | **`94.68%`** | `0.00%` | **`+21.37 pp`** |
+| **C2** | Vanilla OPD + GRPO (`c2_vanilla_opd`, `gating=none`) | `63.93%` | `67.70%` | `90.33%` | `0.60%` | `+16.83 pp` |
+| **C3** | Binary OPDVR (`c3_binary_opdvr`, binary $R \in \{-1,+1\}$) | `58.41%` | `62.86%` | `84.14%` | `0.00%` | `+11.31 pp` |
+| **C4** | Full GRPD (`c4_grpd`, `gating=relu`, no Oracle DDL) | `56.87%` | `60.74%` | `80.08%` | `0.00%` | `+9.77 pp` |
+| **C5** | Inverted GRPD (`c5_inv_grpd`, `gating=inverse` control) | `46.81%` | `50.39%` | `69.63%` | `0.19%` | `-0.29 pp` |
+| **C6** | Privileged Schema GRPD (`c6_priv_grpd`, 7B `C0` + Oracle DDL) | `61.51%` | `65.57%` | `83.66%` | **`1.40%`** | `+14.41 pp` |
 
-## 4. Key Empirical Findings
+### 2.2 Phase 5B & Enterprise Specialization: Privileged Teacher & Production Leaderboard
 
-1. **Verifiable Test-Suite Equivalence (TS)**: Test-suite mutations successfully eliminate spurious matches caused by small database cardinality, guaranteeing genuine SQL intent.
-2. **Multi-Turn Exploration Advantage**: Equipping the agent with `inspect_schema` and `sample_data` tools before final query emission yields an **+8.3% TS improvement** on complex multi-join schemas.
-3. **Error Recovery & Self-Correction**: Providing raw database error feedback alongside a $+0.3$ recovery bonus allows the agent to recover from runtime syntax/schema errors in **>40%** of instances.
+| Checkpoint | Teacher / Curriculum Regime | Test-Suite Acc (`TS`) | Execution Acc (`EX`) | Valid SQL Rate (`VA`) | Recovery (`MRR`) | 14B Parity (`71.18%`) | Status |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `c6_14b_grpd` | External `Qwen2.5-Coder-14B-Instruct` (unaligned) + Oracle DDL | `54.16%` | `57.45%` | `71.95%` | `3.86%` | `76.09%` | Phase 5B Track B |
+| `c6_priv_grpd` | Frozen 7B `C0` SFT (`47.10%`) + Oracle DDL | `61.51%` | `65.57%` | `83.66%` | `1.40%` | `86.41%` | Phase 5A C6 |
+| `c6_iter_grpd` | Frozen 7B `C1` RL (`68.47%`) + Oracle DDL (Track A R1) | `69.54%` | `73.21%` | `94.58%` | `0.36%` | `97.70%` | Phase 5B R1 |
+| `c6_iter_r2_grpd` | Frozen 7B `R1` (`69.54%`) + Oracle DDL (Track A R2) | **`70.02%`** | **`73.89%`** | `95.16%` | `0.00%` | **`98.37%`** | **Phase 5B H1–H4 PASS** |
+| **`enterprise_grpd`** *(Promoted)* | Warm-start `c6_iter_r2_grpd` + Frozen Gold-Subgraph DDL (`605` DBT tasks + `40%` Spider 1.0 anchors) | **`70.02%`** | `73.69%` | **`95.55%`** *(All-time high)* | **`1.10%`** | **`98.37%`** | **HF Production (`v2.0.0`)** |
 
-## 5. Error Taxonomy & Qualitative Analysis
+---
 
-- **Schema Misalignment**: Mitigated in turn 1 via automatic DDL inspection.
-- **Case / Value Mismatches**: Resolved in turn 2 by sampling representative categorical strings.
-- **Unnecessary Grouping**: Detected and corrected via trial execution feedback.
+## 3. Enterprise Transfer Leaderboard: Spider 2.0-SQLite ($N = 135$)
+
+Evaluated under `max_turns = 5` across 135 real-world multi-table SQLite enterprise analytics tasks (`E_commerce`, `Baseball`, `Airlines`, `California_Traffic_Collision`, etc.).
+
+| Model / Checkpoint | Benchmark Split | Total Samples | Test-Suite Acc (`TS`) | Execution Acc (`EX`) | Valid SQL Rate (`VA`) | Recovery (`MRR`) | Notes |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| Earlier GSPO Baseline | `spider2_sqlite` | `135` | `0.74%` | `0.74%` | `14.07%` | `0.00%` | Pre-GRPD baseline |
+| `c6_iter_r2_grpd` | `spider2_sqlite` | `135` | `2.96%` | `2.96%` | `64.44%` | `0.00%` | Zero-shot (`4.0×` EX, `4.6×` VA vs. GSPO) |
+| **`enterprise_grpd`** *(Promoted)* | `spider2_sqlite` | `135` | `2.96%` | `2.96%` | **`68.89%`** | `0.00%` | **`+4.45 pp` VA lift** (Gate M2 VA PASS) |
+
+> [!NOTE]
+> **Diagnosed Spider 2.0-SQLite Evaluation Harness Ceiling (Issue [#128](https://github.com/chrisjcc/ask-the-database/issues/128))**: Forensic inspection of valid-but-mismatched predictions (`93 / 135` valid executions vs. `4 / 135` exact CSV matches) isolated three evaluation-harness constraints rather than synthesis/training regressions: (1) missing `external_knowledge` markdown file contents in `src/ask_the_database/data/spider2/preprocessor.py`, (2) strict exact-tuple/column-order CSV grading in `ExecutionEquivalenceEvaluator` vs. Spider 2.0's official flexible vector matcher, and (3) short `max_turns = 5` budget on 30–100 table enterprise schemas. Re-adjudicating `c6_iter_r2_grpd` vs. `enterprise_grpd` after upgrading these three harness components is tracked in Issue [#128](https://github.com/chrisjcc/ask-the-database/issues/128).
+
+---
+
+## 4. Automated Quality & Regression Gates
+
+### 4.1 SQL-Zero Enterprise Synthesis Gate M1 Scorecard (`results/enterprise_synthesis_summary.json`)
+
+| Sub-Metric | Observed | M1 Threshold | Status |
+| :--- | :---: | :---: | :---: |
+| **Admitted Verified Tasks** | **`605`** | `≥ 500` | **PASS** |
+| **Neural / Catalog Mix** | **`553` neural (`91.4%`) / `52` catalog (`8.6%`)** | Hybrid (Neural-Primary) | **PASS** |
+| **Databases Covered** | **`47 / 49`** | `≥ 25` | **PASS** |
+| **Global Template Uniqueness** | **`85.79%`** (`519 / 605`) | `≥ 70.0%` | **PASS** |
+| **Complex Enterprise Queries** | **`89.75%`** (`543 / 605`) | `≥ 30.0%` | **PASS** |
+| **Gold-Subgraph DDL `≤ 2,500` Tokens** | **`100.0%`** (`605 / 605`) | `100.0%` | **PASS** |
+
+### 4.2 Zero-Budget Golden Regression Gate (`make smoke-eval`)
+
+| Gate Criterion | Observed | Threshold | Status |
+| :--- | :---: | :---: | :---: |
+| **Golden Sanity Pass Rate** | **`35 / 35` (`100.0%`)** | `100.0%` | **PASS** |
+| **End-to-End Execution Latency** | **`23–69 ms`** (`0.02–0.07 s`) | `< 3.0 s` | **PASS** |
+| **Diagnostic Trap Attribution** | **`100.0%`** (0 false escapes across dual fixtures) | `100.0%` | **PASS** |
+
+---
+
+## 5. Key Empirical Findings & References
+
+1. **Protocol Alignment Beats Raw Parameter Scale (`+15.86 pp` TS)**: An unaligned external `14B` teacher (`c6_14b_grpd`, `54.16%` TS) degraded student accuracy by `-15.86 pp` relative to a protocol-aligned `7B` iterative self-teacher (`c6_iter_r2_grpd`, `70.02%` TS) because unaligned log-probabilities systematically penalized valid `<tool>` / `<final_answer>` XML grammar.
+2. **Iterative Privileged Self-Distillation Clears 14B Scale Parity on 1× 7B GPU**: Upgrading the frozen shared-base teacher monotonically lifted Spider 1.0 Dev TS from `61.51%` (`C0` teacher) $\to$ `69.54%` (`C1` teacher) $\to$ **`70.02%`** (`R1` teacher), surpassing the `98.0%` (`69.76%` TS) H4 parity bar at **`98.37%`** with only `~100 MB` dual-adapter overhead.
+3. **Zero-Forgetting Enterprise Adaptation via Warm-Start Gold-Subgraph GRPD**: Initializing from `c6_iter_r2_grpd` (`lr = 5e-6`, `40%` Spider 1.0 anchor mix, `300` steps) with a frozen dual-adapter Gold-Subgraph DDL teacher over `605` verified DBT tasks retained exact **`70.02%` Spider 1.0 TS**, raised Spider 1.0 VA to a new high of **`95.55%`** (`1.10%` MRR), and lifted Spider 2.0-SQLite VA by **`+4.45 pp`** (`64.44%` $\to$ **`68.89%`**).
+
+### Detailed Reports
+- Phase 5A & 5B OPDVR / GRPD Empirical Analysis: [`docs/research/opdvr/empirical_results.md`](research/opdvr/empirical_results.md)
+- SQL-Zero Enterprise Synthesis & MVE Adjudication: [`docs/experiments/sql_zero_enterprise_mve.md`](experiments/sql_zero_enterprise_mve.md)
+- Follow-Up Spider 2.0 Evaluation Harness Upgrade: [Issue #128](https://github.com/chrisjcc/ask-the-database/issues/128)
