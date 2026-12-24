@@ -74,6 +74,7 @@ flowchart TD
 
 The complete technical design, operational execution manuals, and empirical research reports are available in `docs/`:
 
+* ⚠️ **[Enterprise Schema Caveats & Production Agentic Pipeline Guide](docs/enterprise_deployment_caveats.md)**: Essential operational guidance explaining why single-pass text-to-SQL fails on 100+ table / 1,000+ column enterprise warehouses and how AskTheDatabase maps to schema linking, data probing, semantic layers/RAG, and execution-guided self-correction.
 * 🔬 **[Spider 2.0-SQLite DAPO & GSPO Empirical Study](docs/experiments/spider2_sqlite_dapo_gspo_empirical_study.md)**: Independent empirical investigation of zero-shot enterprise transfer, failure modes, Dynamic Sampling telemetry, and the GSPO `local275` breakthrough.
 * 📄 **[HarnessSQL Feasibility Study & Comparative Strategic Blueprint](docs/research/harness_sql/feasibility_study_harness_sql.md)**: Four-pillar comparative positioning against HarnessSQL (Yang et al., 2026), algorithmic analysis, and roadmap execution.
 * 📝 **[White Paper Draft (ICML 2026 Submission)](papers/draft/main.pdf)**: Complete 20-page camera-ready manuscript detailing Harness-Zero, LLM-as-a-Verifier, and enterprise benchmark evaluations.

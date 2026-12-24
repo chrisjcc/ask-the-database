@@ -6,6 +6,7 @@ This operational guide provides end-to-end instructions for running the complete
 > **Research & Experimental Findings:**  
 > - For the Harness-Zero procedural distillation track and MVE reports, refer to [`docs/research/harness-zero/mve_final_report.md`](research/harness-zero/mve_final_report.md) and [`docs/research/harness-zero/feasibility_study.md`](research/harness-zero/feasibility_study.md).
 > - For OPDVR and GRPD policy distillation with verifiable reward gating (`make train-grpd` vs `make train-rlvr`), refer to the dedicated [`docs/opdvr_training_guide.md`](opdvr_training_guide.md) and [`docs/research/opdvr/README.md`](research/opdvr/README.md).
+> - **Enterprise Schema Caveat (100+ Tables / 1,000+ Columns)**: Single-pass text-to-SQL models are insufficient on large enterprise schemas due to context dilution, opaque cell values, and undocumented business logic. Before deploying on enterprise data warehouses, review [`docs/enterprise_deployment_caveats.md`](enterprise_deployment_caveats.md) for the required agentic pipeline components (schema linking, data probing, semantic layer / RAG, and execution-guided self-correction).
 
 ```
                       End-to-End Operational Pipeline Architecture
