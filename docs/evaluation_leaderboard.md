@@ -59,6 +59,8 @@ Evaluated under `max_turns = 5` across 135 real-world multi-table SQLite enterpr
 
 > [!NOTE]
 > **Diagnosed Spider 2.0-SQLite Evaluation Harness Ceiling (Issue [#128](https://github.com/chrisjcc/ask-the-database/issues/128))**: Forensic inspection of valid-but-mismatched predictions (`93 / 135` valid executions vs. `4 / 135` exact CSV matches) isolated three evaluation-harness constraints rather than synthesis/training regressions: (1) missing `external_knowledge` markdown file contents in `src/ask_the_database/data/spider2/preprocessor.py`, (2) strict exact-tuple/column-order CSV grading in `ExecutionEquivalenceEvaluator` vs. Spider 2.0's official flexible vector matcher, and (3) short `max_turns = 5` budget on 30–100 table enterprise schemas. Re-adjudicating `c6_iter_r2_grpd` vs. `enterprise_grpd` after upgrading these three harness components is tracked in Issue [#128](https://github.com/chrisjcc/ask-the-database/issues/128).
+>
+> **Enterprise Deployment Caveat**: Even frontier models drop from `~85%+` on small schemas to under `20%–35%` in a single pass on Spider 2.0–scale enterprise warehouses due to context dilution, opaque cell values, and undocumented business logic. See [`docs/enterprise_deployment_caveats.md`](enterprise_deployment_caveats.md) for the four required production agentic components (dynamic schema linking, data probing, semantic layer / RAG, and execution-guided self-correction) and how AskTheDatabase maps to each.
 
 ---
 
