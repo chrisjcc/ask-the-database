@@ -94,6 +94,7 @@ Evaluated under `max_turns = 5` across 135 real-world multi-table SQLite enterpr
 3. **Zero-Forgetting Enterprise Adaptation via Warm-Start Gold-Subgraph GRPD**: Initializing from `c6_iter_r2_grpd` (`lr = 5e-6`, `40%` Spider 1.0 anchor mix, `300` steps) with a frozen dual-adapter Gold-Subgraph DDL teacher over `605` verified DBT tasks retained exact **`70.02%` Spider 1.0 TS**, raised Spider 1.0 VA to a new high of **`95.55%`** (`1.10%` MRR), and lifted Spider 2.0-SQLite VA by **`+4.45 pp`** (`64.44%` $\to$ **`68.89%`**).
 
 ### Detailed Reports
+- Enterprise Schema Caveats & External Benchmark Landscape (Spider 1.0, BIRD-SQL, Spider 2.0-Lite, BIRD-Interact): [`docs/enterprise_deployment_caveats.md`](enterprise_deployment_caveats.md#5-external-benchmark-landscape--evaluation-roadmap)
 - Phase 5A & 5B OPDVR / GRPD Empirical Analysis: [`docs/research/opdvr/empirical_results.md`](research/opdvr/empirical_results.md)
 - SQL-Zero Enterprise Synthesis & MVE Adjudication: [`docs/experiments/sql_zero_enterprise_mve.md`](experiments/sql_zero_enterprise_mve.md)
 - Follow-Up Spider 2.0 Evaluation Harness Upgrade: [Issue #128](https://github.com/chrisjcc/ask-the-database/issues/128)
