@@ -46,6 +46,28 @@ def download_github_metadata(target_raw_dir: Path) -> None:
                 count += 1
             logger.info("Copied %d gold CSV execution results to '%s'", count, gold_dir)
 
+        # Copy external knowledge markdown documents (resource/documents/*.md)
+        docs_dir = target_raw_dir / "documents"
+        src_docs_candidates = [
+            spider2_lite_dir / "resource" / "documents",
+            spider2_lite_dir / "documents",
+        ]
+        for src_docs in src_docs_candidates:
+            if src_docs.exists():
+                docs_dir.mkdir(parents=True, exist_ok=True)
+                doc_count = 0
+                for doc_file in src_docs.glob("*.md"):
+                    shutil.copy2(doc_file, docs_dir / doc_file.name)
+                    doc_count += 1
+                logger.info("Copied %d external knowledge documents to '%s'", doc_count, docs_dir)
+                break
+
+        # Copy optional evaluation metadata (condition_cols, ignore_order) if present
+        src_eval_meta = spider2_lite_dir / "evaluation_suite" / "gold" / "spider2-lite_eval.jsonl"
+        if src_eval_meta.exists():
+            shutil.copy2(src_eval_meta, target_raw_dir / "spider2-lite_eval.jsonl")
+            logger.info("Saved 'spider2-lite_eval.jsonl' metadata to '%s'", target_raw_dir)
+
 
 def download_sqlite_databases(target_db_dir: Path) -> None:
     """Downloads spider2-localdb.zip from Google Drive and unpacks SQLite databases."""

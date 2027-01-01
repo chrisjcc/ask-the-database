@@ -2,7 +2,9 @@ model_path: "models/rlvr/harness_zero_grpo"
 benchmarks:
   - "spider2_sqlite"
 max_samples: null
-max_turns: 5
+max_turns: 8
+csv_match_mode: "flexible"
+csv_float_tolerance: 0.01
 output_dir: "results/eval_spider2_sqlite"
 summary_file: "${evaluation.output_dir}/summary.json"
 metrics:

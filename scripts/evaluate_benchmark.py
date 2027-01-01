@@ -70,6 +70,8 @@ def run_benchmark_evaluation(cfg: DictConfig | dict[str, Any]) -> dict[str, Any]
         verification_mode = "none"
     num_candidates = int(evaluation_section.get("num_candidates", 5))
     temperature = float(evaluation_section.get("temperature", 0.7))
+    csv_match_mode = str(evaluation_section.get("csv_match_mode", "strict")).lower()
+    csv_float_tolerance = float(evaluation_section.get("csv_float_tolerance", 1e-2))
 
     pipeline = NL2SQLPipeline(model_path=model_path, max_turns=max_turns)
     if pipeline.model is None and model_path:
@@ -163,6 +165,9 @@ def run_benchmark_evaluation(cfg: DictConfig | dict[str, Any]) -> dict[str, Any]
 
         total = len(samples)
         ts_passed, ex_passed, valid_count, recoveries = 0, 0, 0, 0
+        ext_knowledge_loaded_count = sum(
+            1 for item in samples if item.get("external_knowledge_loaded")
+        )
 
         pred_file = output_dir / f"{bench}_predictions.jsonl"
 
@@ -244,7 +249,16 @@ def run_benchmark_evaluation(cfg: DictConfig | dict[str, Any]) -> dict[str, Any]
                                 error_message=None,
                                 error_type=None,
                             )
-                            ex_res = ex_evaluator.compare(final_exec_res, res_gold)
+                            if csv_match_mode == "flexible":
+                                ex_res = ex_evaluator.compare_flexible_columns(
+                                    final_exec_res,
+                                    res_gold,
+                                    ignore_order=bool(s.get("ignore_order", True)),
+                                    condition_cols=s.get("condition_cols"),
+                                    float_tolerance=csv_float_tolerance,
+                                )
+                            else:
+                                ex_res = ex_evaluator.compare(final_exec_res, res_gold)
                             if ex_res.is_equivalent:
                                 passed_ex = True
                                 break
@@ -294,6 +308,9 @@ def run_benchmark_evaluation(cfg: DictConfig | dict[str, Any]) -> dict[str, Any]
             leaderboard[bench] = {
                 "total_samples": total,
                 "samples_evaluated": samples_so_far,
+                "max_turns": max_turns,
+                "csv_match_mode": csv_match_mode,
+                "external_knowledge_loaded_count": ext_knowledge_loaded_count,
                 "test_suite_accuracy_ts": round(ts_passed / samples_so_far * 100, 2),
                 "execution_accuracy_ex": round(ex_passed / samples_so_far * 100, 2),
                 "valid_execution_rate_va": round(valid_count / samples_so_far * 100, 2),
@@ -307,6 +324,9 @@ def run_benchmark_evaluation(cfg: DictConfig | dict[str, Any]) -> dict[str, Any]
         # Finalize benchmark summary
         leaderboard[bench] = {
             "total_samples": total,
+            "max_turns": max_turns,
+            "csv_match_mode": csv_match_mode,
+            "external_knowledge_loaded_count": ext_knowledge_loaded_count,
             "test_suite_accuracy_ts": (round(ts_passed / total * 100, 2) if total else 0.0),
             "execution_accuracy_ex": (round(ex_passed / total * 100, 2) if total else 0.0),
             "valid_execution_rate_va": (round(valid_count / total * 100, 2) if total else 0.0),
