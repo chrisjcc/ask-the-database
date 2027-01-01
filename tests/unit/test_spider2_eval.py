@@ -411,3 +411,40 @@ def test_spider2_eval_config_defaults() -> None:
     assert int(cfg.max_turns) >= 8
     assert str(cfg.csv_match_mode) == "flexible"
     assert float(cfg.csv_float_tolerance) == pytest.approx(0.01)
+
+
+def test_download_github_metadata_uses_sparse_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify download_github_metadata uses blobless sparse checkout outside /tmp."""
+    from scripts.download_spider2_lite import download_github_metadata
+
+    calls: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], check: bool = True) -> None:
+        calls.append(cmd)
+        if "clone" in cmd:
+            clone_dir = Path(cmd[-1])
+            lite_dir = clone_dir / "spider2-lite"
+            docs_dir = lite_dir / "resource" / "documents"
+            gold_dir = lite_dir / "evaluation_suite" / "gold" / "exec_result"
+            docs_dir.mkdir(parents=True, exist_ok=True)
+            gold_dir.mkdir(parents=True, exist_ok=True)
+            (lite_dir / "spider2-lite.jsonl").write_text('{"instance_id":"local001"}\n')
+            (gold_dir / "local001.csv").write_text("a\n1\n")
+            (docs_dir / "rfm.md").write_text("# RFM\n")
+
+    monkeypatch.setattr("scripts.download_spider2_lite.subprocess.run", _fake_run)
+
+    raw_dir = tmp_path / "raw" / "spider2_lite"
+    download_github_metadata(raw_dir)
+
+    clone_cmd = calls[0]
+    assert "--filter=blob:none" in clone_cmd
+    assert "--no-checkout" in clone_cmd
+    # Temp clone directory should be placed under raw_dir.parent, never /tmp
+    assert Path(clone_cmd[-1]).parent == raw_dir.parent
+    assert any("sparse-checkout" in cmd and "set" in cmd for cmd in calls)
+    assert (raw_dir / "spider2-lite.jsonl").exists()
+    assert (raw_dir / "gold" / "local001.csv").exists()
+    assert (raw_dir / "documents" / "rfm.md").exists()

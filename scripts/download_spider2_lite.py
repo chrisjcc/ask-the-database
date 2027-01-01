@@ -19,16 +19,51 @@ GDRIVE_FILE_ID = "1coEVsCZq-Xvj9p2TnhBFoFTsY-UoYGmG"
 SPIDER2_REPO_URL = "https://github.com/xlang-ai/Spider2.git"
 
 
+SPIDER2_SPARSE_PATHS = [
+    "/spider2-lite/spider2-lite.jsonl",
+    "/spider2-lite/evaluation_suite/gold/exec_result/",
+    "/spider2-lite/evaluation_suite/gold/spider2-lite_eval.jsonl",
+    "/spider2-lite/resource/documents/",
+    "/spider2-lite/documents/",
+]
+
+
 def download_github_metadata(target_raw_dir: Path) -> None:
-    """Clones metadata (spider2-lite.jsonl) and gold execution CSVs from upstream GitHub."""
+    """Shallow sparse-clones metadata, gold CSVs, and external knowledge docs from Spider2.
+
+    Uses ``--filter=blob:none --no-checkout`` + ``git sparse-checkout`` inside
+    ``target_raw_dir.parent`` to avoid filling ``/tmp`` with tens of thousands of
+    Snowflake/BigQuery schema files.
+    """
     target_raw_dir.mkdir(parents=True, exist_ok=True)
     gold_dir = target_raw_dir / "gold"
     gold_dir.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        logger.info("Cloning Spider2 repository metadata from %s...", SPIDER2_REPO_URL)
+    with tempfile.TemporaryDirectory(dir=str(target_raw_dir.parent)) as tmp_dir:
+        logger.info("Sparse-cloning Spider2 metadata from %s...", SPIDER2_REPO_URL)
         subprocess.run(
-            ["git", "clone", "--depth", "1", SPIDER2_REPO_URL, tmp_dir],
+            [
+                "git",
+                "clone",
+                "--depth",
+                "1",
+                "--filter=blob:none",
+                "--no-checkout",
+                SPIDER2_REPO_URL,
+                tmp_dir,
+            ],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", tmp_dir, "sparse-checkout", "init", "--no-cone"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", tmp_dir, "sparse-checkout", "set", *SPIDER2_SPARSE_PATHS],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", tmp_dir, "checkout"],
             check=True,
         )
         spider2_lite_dir = Path(tmp_dir) / "spider2-lite"
