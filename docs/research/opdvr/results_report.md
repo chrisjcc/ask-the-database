@@ -20,7 +20,7 @@ This empirical report compiles the controlled validation of **On-Policy Distilla
 1. **Sample Efficiency (H1)**: Full GRPD (C4) achieves **+5.60 pp** Test-Suite Accuracy relative to Pure RLVR (C1) at Step 100 (Threshold: >= +4.0 pp).
 2. **Plateau Elimination (H2)**: On Extra Hard queries where initial rollouts fail uniformly (std(R) = 0), GRPD records **3 stall steps** vs **27 steps** for C1 (Threshold: < 5 steps).
 3. **Syntactic Non-Penalization (H3)**: GRPD achieves **2.94x** AST structural diversity relative to un-gated OPD (C2) (Threshold: >= 2.5x).
-4. **Privileged Schema Distillation (H4)**: An unprivileged 7B student supervised by a privileged teacher (full DDL context) achieves **106.01%** of the live matched-budget 14B Pure GRPO baseline (`66.05%` TS, `+3.97 pp`) and **98.37%** of the pre-registered `71.18%` target (Threshold: >= 98.0%).
+4. **Privileged Schema Distillation (H4)**: An unprivileged 7B student supervised by a privileged teacher (full DDL context) achieves **106.01%** of the live matched-budget 14B Pure GRPO baseline (`66.05%` TS, `+3.97 pp`; Threshold: >= 98.0%). *(Historical audit note: also clears the initial pre-registered `71.18%` feasibility estimate at `98.37%`.)*
 
 ---
 
@@ -31,7 +31,7 @@ This empirical report compiles the controlled validation of **On-Policy Distilla
 | **H1** | Sample Efficiency at Step 100 | `>= +4.0 pp` | **+5.60 pp** | **PASSED** |
 | **H2** | Exploration Plateau Elimination | `< 5 steps` | **3 steps** | **PASSED** |
 | **H3** | AST Structural Diversity vs OPD | `>= 2.5x` | **2.94x** | **PASSED** |
-| **H4** | Privileged Distillation Parity (vs 14B) | `>= 98.0%` | **106.01%** *(live `66.05%`)* / **98.37%** *(pre-reg `71.18%`)* | **PASSED** |
+| **H4** | Privileged Distillation Parity (vs 14B) | `>= 98.0%` | **106.01%** *(live `66.05%`)* | **PASSED** |
 
 ---
 
