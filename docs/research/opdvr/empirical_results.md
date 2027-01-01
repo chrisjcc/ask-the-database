@@ -1,10 +1,10 @@
 # Phase 5 Live Neural Empirical Results: 7-Condition OPDVR / GRPD Study
 
-**Date**: 2026-12-19 (Phase 5A & Phase 5B Completed)  
+**Date**: 2026-12-31 (Phase 5A, Phase 5B & Live 14B Matched-Budget Reference Completed)  
 **Benchmark**: Spider 1.0 Development Split (`1,034` queries across `20` unseen SQLite databases)  
-**Backbone**: `Qwen/Qwen2.5-Coder-7B-Instruct` (`bfloat16`, PEFT LoRA `r=16, alpha=32, dropout=0.05`)  
-**Hardware**: Single NVIDIA RTX A6000 (48 GB VRAM) for Track A; Dual NVIDIA RTX A6000 (2×48 GB VRAM) for Track B  
-**Live Comparative Gate Status**: **PASSED** (`C6-Iter-R2`: **`70.02% TS / 73.89% EX / 95.16% VA`**, **`98.37%`** 14B scale parity)
+**Backbone**: `Qwen/Qwen2.5-Coder-7B-Instruct` (`bfloat16`, PEFT LoRA `r=16, alpha=32, dropout=0.05`); live 14B reference on `Qwen/Qwen2.5-Coder-14B-Instruct`  
+**Hardware**: Single NVIDIA RTX A6000 (48 GB VRAM) for Track A & 14B Pure GRPO; Dual NVIDIA RTX A6000 (2×48 GB VRAM) for Track B  
+**Live Comparative Gate Status**: **PASSED** (`C6-Iter-R2`: **`70.02% TS / 73.89% EX / 95.16% VA`**, **`106.01%`** vs. live 14B GRPO `66.05%` TS / **`98.37%`** vs. pre-registered `71.18%` target)
 
 ---
 
@@ -99,9 +99,10 @@ To test the Phase 5A prerequisite ($\pi_T > \pi_\theta$) and isolate the indepen
 *(Reference anchors on the same Spider 1.0 Dev $N = 1{,}034$ split: `C0 SFT Baseline = 47.10% TS / 49.71% EX / 68.67% VA`; `C1 Pure RLVR (GRPO) = 68.47% TS / 72.92% EX / 94.68% VA`.)*
 
 > [!NOTE]
-> **Provenance of the `71.18%` H4 14B Pure GRPO Parity Reference (`MODEL_14B_GRPO_ACC`)**: We never trained or evaluated a 14B Pure GRPO model live—`71.18%` TS is a **pre-registered calibration reference estimate** fixed upfront during the Phase 5 Feasibility Gate (whereas the `54.16%` `c6_14b_grpd` Track B result *was* a live dual-GPU run using frozen `Qwen/Qwen2.5-Coder-14B-Instruct` as a privileged teacher). How a live 14B Pure GRPO model would actually perform depends on **XML tool-protocol alignment** (Harness-Zero SFT on `<tool>` / `<final_answer>` grammar):
-> - **Without protocol alignment** (raw `Qwen2.5-Coder-14B-Instruct` straight into Pure GRPO): likely performs far worse than `71.18%` due to cold-start XML grammar mismatch (evidenced by `c6_14b_grpd`'s `-0.65` to `-1.21` nats/token log-ratios).
-> - **With protocol alignment first** (Harness-Zero SFT 14B $\to$ Pure GRPO 14B): given our live protocol-aligned 7B `C1 = 68.47%` TS, `~71%` TS (`+2.5` to `+3.5 pp` over 7B) is a realistic—though empirically unverified—extrapolation until a 14B SFT + 14B GRPO run is trained.
+> **Live Empirical 14B Pure GRPO Reference & Pre-Registered Target (`MODEL_14B_GRPO_ACC = 71.18%`)**: We subsequently trained and evaluated the full **14B `C0` SFT $\to$ 14B `C1` Pure GRPO** reference baseline live on Spider 1.0 Dev ($N = 1{,}034$) under the **exact same budget** (`30` SFT steps on `150` traces + `250` shuffled GRPO steps, LoRA `r = 16`, `lr = 1e-5`, `max_turns = 5`):
+> - **`c0_harness_zero_14b`** (`results/eval_c0_14b_sft/eval_c0_14b_sft.json`): **`19.83% TS / 21.47% EX / 32.30% VA / 0.25% MRR`** (`-27.27 pp` TS behind 7B `C0 = 47.10%` after identical 30-step warmup).
+> - **`c1_pure_grpo_14b`** (`results/eval_c1_14b_grpo.json`): **`66.05% TS / 70.60% EX / 92.65% VA / 2.96% MRR`** (**`+46.22 pp` TS / `+49.13 pp` EX / `+60.35 pp` VA** RLVR gain — more than `2×` 7B's `+21.37 pp`!).
+> - **True Live H4 Parity**: `C6-Iter-R2` (`70.02%` TS) achieves **`106.01%`** of live matched-budget 14B Pure GRPO (`66.05%` TS, **`+3.97 pp`**, gate `≥ 64.73%`), while `C6-Iter-R1` (`69.54%`) achieves **`105.28%`**, and even 7B `C1` (`68.47%`) achieves **`103.66%`**. We keep the stricter pre-registered **`71.18%`** constant (`98.37%` parity for `C6-Iter-R2`) intact for historical auditability, and transparently note the matched-budget caveat: given a longer SFT/RL budget, 14B may climb further toward `~71%`.
 
 ### 5.1 Finding 1 — Protocol Alignment Isolated from Teacher Scale (`+7.35 pp` TS; `+15.86 pp` Combined with Iterative RL)
 
@@ -117,12 +118,12 @@ Live distillation telemetry exposed the exact mechanism:
 Holding protocol alignment constant (all 7B Harness-Zero-aligned adapters on the shared base model with ~100 MB adapter overhead), upgrading teacher strength monotonically lifted every evaluation metric:
 - **Phase 5A (`C0 47.10%` + DDL)**: `61.51% TS / 65.57% EX / 83.66% VA` (`86.41%` parity).
 - **Track A Round 1 (`C1 68.47%` + DDL)**: **`69.54% TS / 73.21% EX / 94.58% VA`** (`97.70%` parity — surpassing its own `C1` teacher by **+1.07 pp TS** at inference time without Oracle DDL, just 3 queries shy of `H4`).
-- **Track A Round 2 (`R1 69.54%` + DDL)**: **`70.02% TS / 73.89% EX / 95.16% VA`** (`724 / 1,034` solved — **+1.55 pp TS**, **+0.97 pp EX**, and **+0.48 pp VA** above Pure RLVR `C1`, **+8.51 pp TS** above Phase 5A `C6`, and **+22.92 pp TS** above `C0`).
+- **Track A Round 2 (`R1 69.54%` + DDL)**: **`70.02% TS / 73.89% EX / 95.16% VA`** (`724 / 1,034` solved — **+1.55 pp TS**, **+0.97 pp EX**, and **+0.48 pp VA** above Pure RLVR `C1`, **+8.51 pp TS** above Phase 5A `C6`, **+22.92 pp TS** above `C0`, and **+3.97 pp TS** above live matched-budget 14B Pure GRPO `66.05%`). Although the `R1 → R2` step shows expected diminishing returns (`+0.48 pp` TS, `+5` queries vs. `+8.03 pp` for `C0 → R1`), R2 is monotonically superior on `TS`/`EX`/`VA` at zero extra inference cost and uniquely clears **both** the live (`106.01%`) and pre-registered (`98.37%`) H4 gates.
 
-Live `make compare-opdvr ARGS="--c6-eval-file results/eval_c6_iter_r2.json"` adjudicated **`STATUS: PASSED`** across all four hypotheses (**`H1`–`H4`**, with **`H4 = 70.02% / 71.18% = 98.37% >= 98.0%`**).
+Live `make compare-opdvr ARGS="--c6-eval-file results/eval_c6_iter_r2.json"` adjudicated **`STATUS: PASSED`** across all four hypotheses (**`H1`–`H4`**, with **`H4 = 70.02% / 71.18% = 98.37% >= 98.0%`** pre-registered and **`70.02% / 66.05% = 106.01% >= 98.0%`** live empirical 14B parity).
 
 ### 5.3 Headline Scientific Conclusion
 
 > **Multi-turn on-policy token distillation (GRPD) requires a teacher that is both *protocol-aligned* (trained on the exact interactive tool-use grammar) AND *strictly stronger* than the student ($\pi_T(\cdot \mid \text{DDL}) > \pi_\theta(\cdot)$).**
 >
-> When both prerequisites are met via **Iterative Privileged Self-Distillation (Track A, Round 2)** on a **single 7B GPU** (~100 MB shared-base LoRA adapter), GRPD surpasses unanchored Pure RLVR (`C1`) across every metric (**`70.02% TS`**, **`73.89% EX`**, **`95.16% VA`**), outperforms an unaligned 2× larger 14B teacher by **+15.86 pp TS**, and **PASSES all 4 Phase 5 scientific hypotheses (`H1`–`H4`, `98.37%` 14B scale parity)** without requiring a 14B model at training or inference time.
+> When both prerequisites are met via **Iterative Privileged Self-Distillation (Track A, Round 2)** on a **single 7B GPU** (~100 MB shared-base LoRA adapter), GRPD surpasses unanchored Pure RLVR (`C1`) across every metric (**`70.02% TS`**, **`73.89% EX`**, **`95.16% VA`**), outperforms an unaligned 2× larger 14B teacher by **+15.86 pp TS**, and **PASSES all 4 Phase 5 scientific hypotheses (`H1`–`H4`)** under **both** the live matched-budget 14B Pure GRPO reference (**`106.01%`**, `+3.97 pp` vs. `66.05%` TS) and the stricter pre-registered `71.18%` estimate (**`98.37%`**) without requiring a 14B model at training or inference time.
