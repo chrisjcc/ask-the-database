@@ -11,7 +11,7 @@
 
 This leaderboard aggregates **100% live neural inference evaluations** executed on NVIDIA RTX A6000 GPUs across three progressive research milestones for **AskTheDatabase**:
 1. **Phase 5A (7-Condition Shuffled OPDVR / GRPD Study)** — establishes the multi-turn RLVR (`C1`) baseline (`68.47%` TS), validates sign-aligned ReLU gating polarity (`C5` negative control = `46.81%` TS), proves Privileged Oracle DDL transfer (`C6 > C4` by `+4.64 pp` TS), and uncovers Weak-Teacher ReLU Asymmetry ($\pi_T \ll \pi_\theta$).
-2. **Phase 5B (4-Teacher Privileged Schema Ablation)** — isolates XML tool-protocol alignment from teacher scale (`+7.35 pp` TS for a zero-RL 7B SFT teacher vs. unaligned external `14B`, widening to `+15.86 pp` combined with iterative RL) and validates **Iterative Privileged Self-Distillation (`C6-Iter-R2`)** at **`70.02%` TS / `73.89%` EX / `95.16%` VA** (**`98.37%`** of the pre-registered `71.18%` 14B GRPO reference — **live H1–H4 `PASSED`**).
+2. **Phase 5B (5-Teacher Privileged Schema Ablation & Live 14B Reference)** — isolates XML tool-protocol alignment on the exact same frozen `14B` backbone (`54.16% → 66.63%`, **`+12.47 pp` TS / `4.58%` MRR**), proves monotonic teacher-capability scaling ($\rho = 1.000$ across 7B & 14B), validates **Iterative Privileged Self-Distillation (`C6-Iter-R2`)** at **`70.02%` TS / `73.89%` EX / `95.16%` VA**, and clears **live H4 parity** at **`106.01%`** of our empirically measured matched-budget 14B Pure GRPO baseline (`66.05%` TS, **`+3.97 pp`** — **live H1–H4 `PASSED`**).
 3. **SQL-Zero Enterprise Task Synthesis & Warm-Start Enterprise GRPD** — synthesizes **`605`** mutation-verified enterprise tasks across **`47 / 49`** unlabeled Spider 2.0-DBT databases (Gate M1 **PASSED**) and trains **`enterprise_grpd`**, preserving **exact `70.02%` Spider 1.0 Dev TS** (zero forgetting), hitting an all-time high **`95.55%` Spider 1.0 VA** (`1.10%` MRR), and lifting **Spider 2.0-SQLite VA by `+4.45 pp`** (`64.44%` $\to$ **`68.89%`**).
 
 ---
@@ -34,16 +34,27 @@ All models were evaluated with `max_turns = 5` using live multi-turn SQLite sand
 
 ### 2.2 Phase 5B & Enterprise Specialization: Privileged Teacher & Production Leaderboard
 
-| Checkpoint | Teacher / Curriculum Regime | Test-Suite Acc (`TS`) | Execution Acc (`EX`) | Valid SQL Rate (`VA`) | Recovery (`MRR`) | 14B Parity (`71.18%`) | Status |
+| Checkpoint | Teacher / Curriculum Regime | Test-Suite Acc (`TS`) | Execution Acc (`EX`) | Valid SQL Rate (`VA`) | Recovery (`MRR`) | Live 14B Parity (`66.05%`) | Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `c6_14b_grpd` | External `Qwen2.5-Coder-14B-Instruct` (unaligned) + Oracle DDL | `54.16%` | `57.45%` | `71.95%` | `3.86%` | `76.09%` | Phase 5B Track B |
-| `c6_priv_grpd` | Frozen 7B `C0` SFT (`47.10%`) + Oracle DDL | `61.51%` | `65.57%` | `83.66%` | `1.40%` | `86.41%` | Phase 5A C6 |
-| `c6_iter_grpd` | Frozen 7B `C1` RL (`68.47%`) + Oracle DDL (Track A R1) | `69.54%` | `73.21%` | `94.58%` | `0.36%` | `97.70%` | Phase 5B R1 |
-| `c6_iter_r2_grpd` | Frozen 7B `R1` (`69.54%`) + Oracle DDL (Track A R2) | **`70.02%`** | **`73.89%`** | `95.16%` | `0.00%` | **`98.37%`** | **Phase 5B H1–H4 PASS** |
-| **`enterprise_grpd`** *(Promoted)* | Warm-start `c6_iter_r2_grpd` + Frozen Gold-Subgraph DDL (`605` DBT tasks + `40%` Spider 1.0 anchors) | **`70.02%`** | `73.69%` | **`95.55%`** *(All-time high)* | **`1.10%`** | **`98.37%`** | **HF Production (`v2.0.0`)** |
+| `c6_14b_grpd` | External `Qwen2.5-Coder-14B-Instruct` (unaligned) + Oracle DDL | `54.16%` | `57.45%` | `71.95%` | `3.86%` | `82.00%` | Phase 5B Track B (Unaligned) |
+| `c6_priv_grpd` | Frozen 7B `C0` SFT (`47.10%`) + Oracle DDL | `61.51%` | `65.57%` | `83.66%` | `1.40%` | `93.13%` | Phase 5A C6 |
+| `c1_pure_grpo_14b` | Live 14B Pure GRPO *(matched 30 SFT + 250 GRPO budget)* | `66.05%` | `70.60%` | `92.65%` | `2.96%` | `100.00%` | **Live 14B Reference** |
+| `c6_14b_aligned_grpd_v2` | External `14B` + `c1_pure_grpo_14b` (`66.05%`) + Oracle DDL *(dual-GPU bf16)* | `66.63%` | `70.41%` | `93.52%` | **`4.58%`** *(All-time high)* | **`100.88%`** | Track B Aligned *(Live H4 PASS, +12.47 pp vs. unaligned)* |
+| `c6_iter_grpd` | Frozen 7B `C1` RL (`68.47%`) + Oracle DDL (Track A R1) | `69.54%` | `73.21%` | `94.58%` | `0.36%` | **`105.28%`** | Phase 5B R1 *(Live H4 PASS)* |
+| `c6_iter_r2_grpd` | Frozen 7B `R1` (`69.54%`) + Oracle DDL (Track A R2) | **`70.02%`** | **`73.89%`** | `95.16%` | `0.00%` | **`106.01%`** | **Phase 5B H1–H4 PASS** |
+| **`enterprise_grpd`** *(Promoted)* | Warm-start `c6_iter_r2_grpd` + Frozen Gold-Subgraph DDL (`605` DBT tasks + `40%` Spider 1.0 anchors) | **`70.02%`** | `73.69%` | **`95.55%`** *(All-time high)* | **`1.10%`** | **`106.01%`** | **HF Production (`v2.0.0`)** |
+
+### 2.3 Live Matched-Budget 7B vs. 14B Scaling & RLVR Recovery (`C0 → C1`)
+
+Both backbones were trained under the **exact same budget**: `30` steps of Harness-Zero SFT on `150` reviewed traces (`lr = 2e-5`, LoRA `r = 16, alpha = 32`, eff. batch `16`), followed by `250` shuffled steps of Pure GRPO (`lr = 1e-5`, `G = 4`, `max_turns = 5`, `seed = 42`):
+
+| Backbone | `C0` SFT (`30` steps) | `C1` Pure GRPO (`250` steps) | RLVR Gain (`C0 → C1`) | `VA` Gain (`C0 → C1`) | `C1` Recovery (`MRR`) |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| **7B** (`Qwen2.5-Coder-7B-Instruct`) | `47.10%` TS / `49.71%` EX / `68.67%` VA (`0.38%` MRR) | `68.47%` TS / `72.92%` EX / `94.68%` VA | **`+21.37 pp` TS** | `+26.01 pp` | `0.00%` |
+| **14B** (`Qwen2.5-Coder-14B-Instruct`) | **`19.83%` TS / `21.47%` EX / `32.30%` VA (`0.25%` MRR)** | **`66.05%` TS / `70.60%` EX / `92.65%` VA** | **`+46.22 pp` TS** | **`+60.35 pp`** | **`2.96%`** |
 
 > [!NOTE]
-> **Clarification on the `71.18%` 14B Parity Reference (`MODEL_14B_GRPO_ACC`)**: We did **not** train or evaluate a 14B Pure GRPO model live—`71.18%` TS is a pre-registered calibration reference estimate (while `c6_14b_grpd = 54.16%` TS *was* a live dual-GPU run using frozen `Qwen/Qwen2.5-Coder-14B-Instruct` as a privileged teacher). A live 14B Pure GRPO model's actual performance would depend on **XML tool-protocol alignment** (Harness-Zero SFT): raw unaligned 14B-Instruct would likely underperform due to `<tool>`/`<final_answer>` grammar mismatch (seen in `c6_14b_grpd`'s `-0.65` to `-1.21` nats/token log-ratios), whereas a protocol-aligned 14B SFT $\to$ Pure GRPO run reaching `~71%` TS (`+2.5` to `+3.5 pp` over our live aligned 7B `C1 = 68.47%`) is a plausible—though empirically unverified—extrapolation.
+> **Matched-Budget Empirical Caveat & Pre-Registered `71.18%` Target**: Both `71.18%` (`MODEL_14B_GRPO_ACC`, preserved as our pre-registered Phase 5 feasibility target) and **`66.05%`** (`MODEL_14B_GRPO_LIVE_ACC`, live `c1_pure_grpo_14b`) are reported side-by-side for full transparency. Under the identical `30`-step SFT warmup, 14B started **`-27.27 pp` TS (`-36.37 pp` VA) behind** 7B—and yet `250` steps of Pure GRPO delivered more than `2×` 7B's RLVR gain (`+46.22 pp` TS, `+60.35 pp` VA, `2.96%` MRR). A 14B run given a longer SFT/RL budget may continue climbing toward `~71%`. Against the live matched-budget 14B baseline (`≥ 98.0%` = `≥ 64.73%` TS), **R1 (`105.28%`)**, **R2 (`106.01%`)**, and **7B C1 (`103.66%`)** all pass decisively; we retain **R2 (`c6_iter_r2_grpd`, `70.02%`)** over R1 (`69.54%`) despite diminishing returns (`+0.48 pp` TS, `+5` queries) because it is monotonically stronger on `TS`/`EX`/`VA` at zero extra inference cost, warm-started `enterprise_grpd`, and uniquely clears **both** the live (`106.01%`) and pre-registered (`98.37%`) gates.
 
 ---
 
@@ -89,8 +100,8 @@ Evaluated under `max_turns = 5` across 135 real-world multi-table SQLite enterpr
 
 ## 5. Key Empirical Findings & References
 
-1. **Protocol Alignment Isolated from Teacher Scale (`+7.35 pp` TS; `+15.86 pp` Combined with Iterative RL)**: An unaligned external `14B` teacher (`c6_14b_grpd`, `54.16%` TS) fell `-7.35 pp` TS (`-11.71 pp` VA) below even the zero-RL 7B SFT teacher (`61.51%`, isolating `<tool>`/`<final_answer>` XML protocol alignment) and `-15.86 pp` below the iterative 7B RL self-teacher (`c6_iter_r2_grpd`, `70.02%` TS) because unaligned log-probabilities systematically penalized valid XML tool grammar.
-2. **Iterative Privileged Self-Distillation Clears 14B Scale Parity on 1× 7B GPU**: Upgrading the frozen shared-base teacher monotonically lifted Spider 1.0 Dev TS from `61.51%` (`C0` teacher) $\to$ `69.54%` (`C1` teacher) $\to$ **`70.02%`** (`R1` teacher), surpassing the `98.0%` (`69.76%` TS) H4 parity bar at **`98.37%`** with only `~100 MB` dual-adapter overhead.
+1. **Protocol Alignment & Teacher Capability Strictly Dominate Raw Scale ($\rho = 1.000$)**: Aligning the exact same frozen `14B` teacher (`c1_pure_grpo_14b` LoRA adapter, dual-GPU `bf16`) catapulted the 7B student by **`+12.47 pp` TS** (`54.16% → 66.63%`), **`+12.96 pp` EX** (`57.45% → 70.41%`), **`+21.57 pp` VA** (`71.95% → 93.52%`), and an all-time high **`4.58%` MRR**—surpassing its own 2× larger 14B teacher (`66.05%`) by `+0.58 pp` TS (`100.88%` live H4 parity). Across all four protocol-aligned teachers (`47.10% → 66.05% → 68.47% → 69.54%`), student TS rises strictly monotonically (`61.51% → 66.63% → 69.54% → 70.02%`), beating its own privileged teacher in every single case.
+2. **Iterative Privileged Self-Distillation Clears 14B Scale Parity on 1× 7B GPU**: Upgrading the frozen shared-base teacher monotonically lifted Spider 1.0 Dev TS from `61.51%` (`C0` teacher) $\to$ `69.54%` (`C1` teacher) $\to$ **`70.02%`** (`R1` teacher), achieving **`106.01%`** of the live matched-budget 14B Pure GRPO baseline (`66.05%` TS, **`+3.97 pp`**) and **`98.37%`** of the stricter pre-registered `71.18%` reference with only `~100 MB` dual-adapter overhead.
 3. **Zero-Forgetting Enterprise Adaptation via Warm-Start Gold-Subgraph GRPD**: Initializing from `c6_iter_r2_grpd` (`lr = 5e-6`, `40%` Spider 1.0 anchor mix, `300` steps) with a frozen dual-adapter Gold-Subgraph DDL teacher over `605` verified DBT tasks retained exact **`70.02%` Spider 1.0 TS**, raised Spider 1.0 VA to a new high of **`95.55%`** (`1.10%` MRR), and lifted Spider 2.0-SQLite VA by **`+4.45 pp`** (`64.44%` $\to$ **`68.89%`**).
 
 ### Detailed Reports

@@ -216,7 +216,10 @@ EMPIRICAL_BENCHMARK_DATA: dict[str, dict[str, Any]] = {
 }
 
 # 14B Parameter Standard GRPO Baseline for Hypothesis 4 Comparison
+# Pre-registered calibration reference preserved for backward-compatible gate audits
 MODEL_14B_GRPO_ACC: float = 71.18
+# Live empirically measured matched-budget 14B Pure GRPO baseline (30 SFT + 250 GRPO steps, results/eval_c1_14b_grpo.json)
+MODEL_14B_GRPO_LIVE_ACC: float = 66.05
 
 
 def adjudicate_scientific_hypotheses(

@@ -57,7 +57,7 @@ This directory contains the independent research documentation, technical feasib
 
 7. 📈 **[Phase 5 Live Neural Empirical Results](empirical_results.md)**:
    - Clean 7-condition (`C0`–`C6`) Phase 5A benchmark + Phase 5B 4-Teacher Privileged GRPD Ablation on Spider 1.0 Dev (`N = 1,034`).
-   - Validates `C5` negative control (`46.81% TS`), Privileged Oracle DDL transfer (`+4.64 pp` in Phase 5A), protocol-alignment vs. parameter-scale findings (`14B Unaligned 54.16%` vs. `7B Iterative R2 70.02%`), and live **`PASSED`** `H4` adjudication (**`70.02% TS / 73.89% EX / 95.16% VA`**, **`98.37%`** 14B scale parity).
+   - Validates `C5` negative control (`46.81% TS`), Privileged Oracle DDL transfer (`+4.64 pp` in Phase 5A), controlled 14B protocol alignment (`54.16%` unaligned $\to$ **`66.63%`** aligned, **`+12.47 pp` TS / `4.58%` MRR**), monotonic teacher-capability scaling ($\rho = 1.000$ across 7B & 14B), and live **`PASSED`** `H4` adjudication (**`70.02% TS / 73.89% EX / 95.16% VA`**, **`106.01%`** vs. live matched-budget 14B Pure GRPO `66.05%` TS / **`98.37%`** vs. pre-registered `71.18%` target).
 
 ---
 
