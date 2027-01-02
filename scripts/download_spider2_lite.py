@@ -19,16 +19,51 @@ GDRIVE_FILE_ID = "1coEVsCZq-Xvj9p2TnhBFoFTsY-UoYGmG"
 SPIDER2_REPO_URL = "https://github.com/xlang-ai/Spider2.git"
 
 
+SPIDER2_SPARSE_PATHS = [
+    "/spider2-lite/spider2-lite.jsonl",
+    "/spider2-lite/evaluation_suite/gold/exec_result/",
+    "/spider2-lite/evaluation_suite/gold/spider2-lite_eval.jsonl",
+    "/spider2-lite/resource/documents/",
+    "/spider2-lite/documents/",
+]
+
+
 def download_github_metadata(target_raw_dir: Path) -> None:
-    """Clones metadata (spider2-lite.jsonl) and gold execution CSVs from upstream GitHub."""
+    """Shallow sparse-clones metadata, gold CSVs, and external knowledge docs from Spider2.
+
+    Uses ``--filter=blob:none --no-checkout`` + ``git sparse-checkout`` inside
+    ``target_raw_dir.parent`` to avoid filling ``/tmp`` with tens of thousands of
+    Snowflake/BigQuery schema files.
+    """
     target_raw_dir.mkdir(parents=True, exist_ok=True)
     gold_dir = target_raw_dir / "gold"
     gold_dir.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        logger.info("Cloning Spider2 repository metadata from %s...", SPIDER2_REPO_URL)
+    with tempfile.TemporaryDirectory(dir=str(target_raw_dir.parent)) as tmp_dir:
+        logger.info("Sparse-cloning Spider2 metadata from %s...", SPIDER2_REPO_URL)
         subprocess.run(
-            ["git", "clone", "--depth", "1", SPIDER2_REPO_URL, tmp_dir],
+            [
+                "git",
+                "clone",
+                "--depth",
+                "1",
+                "--filter=blob:none",
+                "--no-checkout",
+                SPIDER2_REPO_URL,
+                tmp_dir,
+            ],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", tmp_dir, "sparse-checkout", "init", "--no-cone"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", tmp_dir, "sparse-checkout", "set", *SPIDER2_SPARSE_PATHS],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", tmp_dir, "checkout"],
             check=True,
         )
         spider2_lite_dir = Path(tmp_dir) / "spider2-lite"
@@ -45,6 +80,28 @@ def download_github_metadata(target_raw_dir: Path) -> None:
                 shutil.copy2(csv_file, gold_dir / csv_file.name)
                 count += 1
             logger.info("Copied %d gold CSV execution results to '%s'", count, gold_dir)
+
+        # Copy external knowledge markdown documents (resource/documents/*.md)
+        docs_dir = target_raw_dir / "documents"
+        src_docs_candidates = [
+            spider2_lite_dir / "resource" / "documents",
+            spider2_lite_dir / "documents",
+        ]
+        for src_docs in src_docs_candidates:
+            if src_docs.exists():
+                docs_dir.mkdir(parents=True, exist_ok=True)
+                doc_count = 0
+                for doc_file in src_docs.glob("*.md"):
+                    shutil.copy2(doc_file, docs_dir / doc_file.name)
+                    doc_count += 1
+                logger.info("Copied %d external knowledge documents to '%s'", doc_count, docs_dir)
+                break
+
+        # Copy optional evaluation metadata (condition_cols, ignore_order) if present
+        src_eval_meta = spider2_lite_dir / "evaluation_suite" / "gold" / "spider2-lite_eval.jsonl"
+        if src_eval_meta.exists():
+            shutil.copy2(src_eval_meta, target_raw_dir / "spider2-lite_eval.jsonl")
+            logger.info("Saved 'spider2-lite_eval.jsonl' metadata to '%s'", target_raw_dir)
 
 
 def download_sqlite_databases(target_db_dir: Path) -> None:

@@ -5,7 +5,7 @@ Writes vector PDFs (plus preview PNGs when requested) into ``papers/draft/figure
 1. ``fig_system_architecture.pdf``: End-to-end 5-stage post-training & evaluation architecture.
 2. ``fig_dual_adapter_grpd.pdf``: Dual-Adapter Weight-Shared Privileged GRPD architecture.
 3. ``fig_sql_zero_synthesis.pdf``: SQL-Zero Enterprise DBT synthesis & bounded-slice pipeline.
-4. ``fig_phase5a_5b_comparison.pdf``: Live Phase 5A (7-condition) & Phase 5B (4-teacher) results.
+4. ``fig_phase5a_5b_comparison.pdf``: Live Phase 5A (7-condition) & Phase 5B (5-teacher) results.
 5. ``fig_spider2_enterprise_transfer.pdf``: Spider 2.0-SQLite transfer & Gate M1 synthesis metrics.
 
 Usage:
@@ -247,7 +247,7 @@ def generate_system_architecture(out_dir: Path, save_png: bool) -> None:
         bw,
         bh,
         "Stage 3: Iterative GRPD",
-        "Dual-adapter OPDVR\nFrozen RL teacher +\nPrivileged Oracle DDL\n\nC6-Iter-R2: 70.02% TS\n98.37% 14B Parity",
+        "Dual-adapter OPDVR\nFrozen RL teacher +\nPrivileged Oracle DDL\n\nC6-Iter-R2: 70.02% TS\n106.01% Live 14B Parity",
         facecolor=PURPLE,
         edgecolor=PURPLE,
     )
@@ -660,17 +660,18 @@ def generate_phase5a_5b_comparison(out_dir: Path, save_png: bool) -> None:
     ax1.grid(axis="y", linestyle=":", alpha=0.5)
     ax1.legend(loc="upper left", frameon=True, framealpha=0.94, ncol=3, fontsize=6.9)
 
-    # --- Panel (b): Phase 5B 4-Teacher Ablation + Enterprise GRPD ---
+    # --- Panel (b): Phase 5B 5-Teacher Ablation + Enterprise GRPD ---
     models_5b = [
         "C6-14B\n(Unaligned)",
         "C6-SFT\n(7B C0)",
+        "C6-14B\n(Aligned)",
         "C6-Iter-R1\n(7B C1)",
         "C6-Iter-R2\n(7B R1)",
         "Enterprise\nGRPD",
     ]
-    ts_5b = [54.16, 61.51, 69.54, 70.02, 70.02]
-    va_5b = [71.95, 83.66, 94.58, 95.16, 95.55]
-    colors_5b = [RED, SLATE, BLUE, PURPLE, TEAL]
+    ts_5b = [54.16, 61.51, 66.63, 69.54, 70.02, 70.02]
+    va_5b = [71.95, 83.66, 93.52, 94.58, 95.16, 95.55]
+    colors_5b = [RED, SLATE, "#0ea5e9", BLUE, PURPLE, TEAL]
 
     x2 = np.arange(len(models_5b))
     bars_ts = ax2.bar(x2 - 0.17, ts_5b, width=0.34, color=colors_5b, label="Test-Suite Acc (TS)")
@@ -707,13 +708,15 @@ def generate_phase5a_5b_comparison(out_dir: Path, save_png: bool) -> None:
     )
 
     ax2.axhline(68.47, color=BLUE, linestyle="--", linewidth=1.1, label="C1 Pure GRPO (68.47%)")
-    ax2.axhline(69.76, color=ORANGE, linestyle="-.", linewidth=1.2, label="H4 98% Parity (69.76%)")
+    ax2.axhline(
+        64.73, color=ORANGE, linestyle="-.", linewidth=1.2, label="Live H4 98% Gate (64.73%)"
+    )
 
     ax2.set_xticks(x2)
-    ax2.set_xticklabels(models_5b)
+    ax2.set_xticklabels(models_5b, fontsize=7.0)
     ax2.set_ylim(45, 110)
     ax2.set_ylabel("Spider 1.0 Dev Score (%)")
-    ax2.set_title("(b) Phase 5B 4-Teacher Ablation & Enterprise GRPD")
+    ax2.set_title("(b) Phase 5B 5-Teacher Ablation & Enterprise GRPD")
     ax2.grid(axis="y", linestyle=":", alpha=0.5)
     ax2.legend(loc="upper left", frameon=True, framealpha=0.94, fontsize=6.9, ncol=2)
 

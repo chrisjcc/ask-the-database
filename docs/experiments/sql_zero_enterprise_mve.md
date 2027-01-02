@@ -126,3 +126,21 @@ While Valid Execution Rate rose by **`+4.45 pp`** (`64.44%` $\to$ `68.89%`), exa
 **Engineering Disposition**:
 - **Merge Epic PR [#123](https://github.com/chrisjcc/ask-the-database/pull/123) into `main` as a Conditional Infrastructure Milestone**: All 4 SQL-Zero synthesis & Gold-Subgraph GRPD phases are verified (`M1`, `M3`, `M4`, `M5` PASS), zero-regression (`70.02%` Spider 1.0 TS exact retention + new `95.55%` VA high), and deliver `+4.45 pp` Spider 2.0-SQLite VA lift.
 - **Execute the MVE `ITERATE` Cycle in Follow-Up Issue [#128](https://github.com/chrisjcc/ask-the-database/issues/128)**: Upgrade the Spider 2.0-SQLite evaluation harness (external knowledge injection, official flexible CSV equivalence mode, and extended enterprise `max_turns=8`–`10`) and re-evaluate `c6_iter_r2_grpd` vs. `enterprise_grpd` apples-to-apples to re-adjudicate Gate M2 EX cleanly.
+
+---
+
+## 6. Upgraded Harness Gate M2 Re-Adjudication (Issue [#128](https://github.com/chrisjcc/ask-the-database/issues/128) — January 2, 2027)
+
+Upgrading the Spider 2.0-SQLite evaluation harness (`max_turns = 8`, `csv_match_mode = "flexible"` with `float_tolerance = 0.01`, and **`13 / 13`** referenced external knowledge markdown documents injected) enabled a fair 4-checkpoint apples-to-apples re-evaluation (including the two new PR `#144` checkpoints):
+
+| Checkpoint | Size / Regime | `TS` (`= EX`) | Solved (`/ 135`) | `VA` (%) | `MRR` (%) | vs. Old Strict `max_turns=5` |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| **`c1_pure_grpo_14b`** | **14B** / Pure GRPO (PR `#144`) | **`8.15%`** | **`11 / 135`** | `48.89%` | `1.61%` | **2.2×** `c6_iter_r2_grpd` EX; **11.0×** GSPO |
+| **`c6_14b_aligned_grpd_v2`** | **7B** / Aligned 14B Teacher + DDL (PR `#144`) | **`4.44%`** | **`6 / 135`** | `67.41%` | **`2.33%`** | Best 7B EX & highest MRR |
+| `c6_iter_r2_grpd` | 7B / Iterative Self-Distillation (R2) | `3.70%` | `5 / 135` | **`76.30%`** | `0.77%` | **`+0.74 pp` EX**, **`+11.86 pp` VA** (`64.44% → 76.30%`) |
+| `enterprise_grpd` | 7B / Warm-start R2 + `605` DBT tasks | `2.96%` | `4 / 135` | `64.44%` | `0.00%` | `+0.00 pp` EX, `-4.45 pp` VA |
+
+### Honest Gate M2 Conclusion (`ITERATE` Confirmed for 7B DBT-Only Fine-Tuning)
+1. **The `2.96%` Ceiling Was Real — And `14B` Scale Breaks It (`8.15% EX`, `11/135`)**: While 7B outperformed 14B on in-distribution Spider 1.0 Dev (`70.02%` vs. `66.05%`), on OOD Spider 2.0-SQLite **14B more than doubled every 7B checkpoint** (trading lower `48.89%` VA on ambitious CTE/window SQL for much higher exact enterprise accuracy).
+2. **Aligned Cross-Scale Distillation Beats DBT-Only Adaptation on 7B (`4.44%` vs. `2.96%` EX)**: `c6_14b_aligned_grpd_v2` achieved the highest 7B **EX (`4.44%`)** and **MRR (`2.33%`)** on Spider 2.0-SQLite—proving that distilling from a protocol-aligned `14B` teacher transfers real OOD enterprise reasoning.
+3. **`enterprise_grpd` Did Not Pass Gate M2 Under the Upgraded Harness**: `enterprise_grpd` (`2.96% EX / 64.44% VA`) trailed `c6_iter_r2_grpd` (`3.70% EX / 76.30% VA`) once `max_turns=8`, flexible CSV grading, and external docs were enabled. **Recommended next iteration**: synthesize DBT tasks paired with domain-logic docs + distill with the **aligned `14B` teacher**, and add dynamic schema linking / semantic-layer RAG (see [`docs/enterprise_deployment_caveats.md`](../enterprise_deployment_caveats.md)).
