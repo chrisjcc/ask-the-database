@@ -34,7 +34,7 @@ DATASET_REPO ?= chrisjcc/ask-the-database
         train-c0-sft train-c1-grpo train-c2-opd train-c3-opdvr train-c4-grpd train-c5-inv-grpd train-c6-priv-grpd \
         train-c6-iter-grpd train-c6-14b-grpd train-enterprise-grpd \
         sweep \
-        smoke-eval evaluate-zero-budget-mve evaluate evaluate-spider2 test-spider2-eval evaluate-mve compare-rlvr evaluate-verifier-mve evaluate-sql-zero-mve \
+        smoke-eval evaluate-zero-budget-mve evaluate evaluate-spider2 evaluate-smolagents-baseline test-spider2-eval evaluate-mve compare-rlvr evaluate-verifier-mve evaluate-sql-zero-mve \
         compile-paper \
         generate-hf-cards publish-hf-cards publish-hf-model publish-hf-dataset publish-hf-release \
         run-app docker-build docker-run
@@ -97,6 +97,7 @@ help:
 	@echo "  make evaluate-zero-budget-mve Adjudicate 4-gate Zero-Budget Evaluation Micro-Harness"
 	@echo "  make evaluate                 Evaluate full benchmark suites (Spider, DK, Syn, Realistic)"
 	@echo "  make evaluate-spider2         Evaluate Spider 2.0-SQLite enterprise benchmark"
+	@echo "  make evaluate-smolagents-baseline Evaluate sandboxed smolagents.CodeAgent baseline"
 	@echo "  make test-spider2-eval        Execute unit test suite for Spider 2.0 evaluation"
 	@echo "  make evaluate-mve             Adjudicate 4-condition MVE decision gates across 500 episodes"
 	@echo "  make compare-rlvr             Compare sample efficiency & asymptotic accuracy (Run A vs B)"
@@ -327,6 +328,9 @@ evaluate:
 
 evaluate-spider2:
 	$(PYTHON) scripts/evaluate_benchmark.py evaluation=spider2_sqlite $(ARGS)
+
+evaluate-smolagents-baseline:
+	$(PYTHON) scripts/evaluate_smolagents_baseline.py $(ARGS)
 
 test-spider2-eval:
 	$(PYTHON) -m pytest tests/unit/test_spider2_eval.py $(ARGS)
