@@ -36,6 +36,70 @@ def resolve_gold_paths(instance_id: str, gold_dir: Path) -> list[Path]:
     return csv_files
 
 
+DEFAULT_MAX_DOC_CHARS = 4000
+
+
+def resolve_external_knowledge_doc(
+    doc_name: str,
+    documents_dir: Path | None,
+    max_doc_chars: int = DEFAULT_MAX_DOC_CHARS,
+) -> str | None:
+    """Locate and read a bounded external knowledge markdown document.
+
+    Prevents directory traversal by matching only the basename inside ``documents_dir``.
+    Returns ``None`` if the document cannot be found or read.
+    """
+    if not doc_name or documents_dir is None or not documents_dir.exists():
+        return None
+
+    safe_name = Path(str(doc_name).strip()).name
+    if not safe_name:
+        return None
+
+    candidates = [
+        documents_dir / safe_name,
+        documents_dir / f"{safe_name}.md"
+        if not safe_name.endswith(".md")
+        else documents_dir / safe_name,
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            try:
+                text = candidate.read_text(encoding="utf-8").strip()
+            except Exception as exc:
+                logger.warning("Failed to read external knowledge doc '%s': %s", candidate, exc)
+                return None
+            if max_doc_chars > 0 and len(text) > max_doc_chars:
+                marker = "\n\n[... external knowledge truncated ...]"
+                keep = max(0, max_doc_chars - len(marker))
+                text = text[:keep].rstrip() + marker
+            return text
+    return None
+
+
+def load_eval_metadata_map(eval_meta_file: Path | None) -> dict[str, dict[str, Any]]:
+    """Load optional Spider 2.0 evaluation metadata (``condition_cols``, ``ignore_order``)."""
+    meta_map: dict[str, dict[str, Any]] = {}
+    if eval_meta_file is None or not eval_meta_file.exists():
+        return meta_map
+    try:
+        with open(eval_meta_file, encoding="utf-8") as handle:
+            for line in handle:
+                stripped = line.strip()
+                if not stripped.startswith("{"):
+                    continue
+                entry = json.loads(stripped)
+                inst_id = str(entry.get("instance_id", ""))
+                if inst_id:
+                    meta_map[inst_id] = {
+                        "condition_cols": entry.get("condition_cols"),
+                        "ignore_order": bool(entry.get("ignore_order", True)),
+                    }
+    except Exception as exc:
+        logger.warning("Could not parse eval metadata file '%s': %s", eval_meta_file, exc)
+    return meta_map
+
+
 def resolve_db_path(db_name: str, db_dir: Path) -> Path:
     """Search for database file across common naming patterns."""
     candidates = [
@@ -53,9 +117,19 @@ def resolve_db_path(db_name: str, db_dir: Path) -> Path:
 class Spider2SQLitePreprocessor:
     """Extracts, formats, and validates the 135 SQLite tasks from Spider 2.0-Lite."""
 
-    def __init__(self, db_dir: str | Path, gold_dir: str | Path) -> None:
+    def __init__(
+        self,
+        db_dir: str | Path,
+        gold_dir: str | Path,
+        documents_dir: str | Path | None = None,
+        max_doc_chars: int = DEFAULT_MAX_DOC_CHARS,
+        eval_meta_file: str | Path | None = None,
+    ) -> None:
         self.db_dir = Path(db_dir)
         self.gold_dir = Path(gold_dir)
+        self.documents_dir = Path(documents_dir) if documents_dir is not None else None
+        self.max_doc_chars = max_doc_chars
+        self.eval_meta_file = Path(eval_meta_file) if eval_meta_file is not None else None
 
     def extract_tasks(
         self,
@@ -74,6 +148,24 @@ class Spider2SQLitePreprocessor:
                     ) from e
             else:
                 raise FileNotFoundError(f"Source file '{src}' does not exist: {src}")
+
+        # Auto-discover sibling resource/documents or documents directory when not explicitly set
+        effective_docs_dir = self.documents_dir
+        if effective_docs_dir is None:
+            for candidate in (
+                src.parent / "documents",
+                src.parent / "resource" / "documents",
+            ):
+                if candidate.exists():
+                    effective_docs_dir = candidate
+                    break
+
+        effective_meta_file = self.eval_meta_file
+        if effective_meta_file is None:
+            sibling_meta = src.parent / "spider2-lite_eval.jsonl"
+            if sibling_meta.exists():
+                effective_meta_file = sibling_meta
+        eval_meta_map = load_eval_metadata_map(effective_meta_file)
 
         # Check for local-map.jsonl inside db_dir
         local_map: dict[str, str] = {}
@@ -102,15 +194,27 @@ class Spider2SQLitePreprocessor:
 
                 question = str(entry.get("question", "")).strip()
                 ext_knowledge = entry.get("external_knowledge")
-
+                doc_loaded = False
                 if ext_knowledge:
-                    prompt_text = f"{question} (Context note: Refer to {ext_knowledge})"
+                    doc_text = resolve_external_knowledge_doc(
+                        str(ext_knowledge),
+                        effective_docs_dir,
+                        max_doc_chars=self.max_doc_chars,
+                    )
+                    if doc_text:
+                        prompt_text = (
+                            f"{question}\n\nExternal Knowledge ({ext_knowledge}):\n{doc_text}"
+                        )
+                        doc_loaded = True
+                    else:
+                        prompt_text = f"{question} (Context note: Refer to {ext_knowledge})"
                 else:
                     prompt_text = question
 
                 db_path = resolve_db_path(db_name, self.db_dir)
                 gold_paths = resolve_gold_paths(instance_id, self.gold_dir)
                 gold_csv_paths = [str(p) for p in gold_paths]
+                meta = eval_meta_map.get(instance_id, {})
 
                 tasks.append(
                     {
@@ -122,6 +226,12 @@ class Spider2SQLitePreprocessor:
                         "gold_csv_path": gold_csv_paths[0] if gold_csv_paths else None,
                         "gold_sql": "SELECT 1;",
                         "benchmark": "spider2_sqlite",
+                        "external_knowledge_file": str(ext_knowledge) if ext_knowledge else None,
+                        "external_knowledge_loaded": doc_loaded,
+                        "condition_cols": entry.get("condition_cols", meta.get("condition_cols")),
+                        "ignore_order": bool(
+                            entry.get("ignore_order", meta.get("ignore_order", True))
+                        ),
                     }
                 )
 
@@ -150,8 +260,11 @@ class Spider2SQLitePreprocessor:
         existing_gold = sum(
             1 for t in tasks if t["gold_csv_path"] and Path(t["gold_csv_path"]).exists()
         )
+        ext_refs = sum(1 for t in tasks if t.get("external_knowledge_file"))
+        ext_loaded = sum(1 for t in tasks if t.get("external_knowledge_loaded"))
         logger.info("Databases present on disk    : %d / %d", existing_dbs, len(tasks))
         logger.info("Gold CSVs present on disk    : %d / %d", existing_gold, len(tasks))
+        logger.info("External knowledge injected  : %d / %d referenced", ext_loaded, ext_refs)
         logger.info("============================================================")
         return tasks
 
@@ -162,9 +275,18 @@ def prepare_spider2_sqlite_tasks(
     gold_dir: Path,
     output_file: Path,
     allow_download: bool = True,
+    documents_dir: Path | None = None,
+    max_doc_chars: int = DEFAULT_MAX_DOC_CHARS,
+    eval_meta_file: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Functional convenience wrapper for Spider2SQLitePreprocessor."""
-    preprocessor = Spider2SQLitePreprocessor(db_dir=db_dir, gold_dir=gold_dir)
+    preprocessor = Spider2SQLitePreprocessor(
+        db_dir=db_dir,
+        gold_dir=gold_dir,
+        documents_dir=documents_dir,
+        max_doc_chars=max_doc_chars,
+        eval_meta_file=eval_meta_file,
+    )
     return preprocessor.process_and_save(
         source_file=source_file,
         output_file=output_file,
