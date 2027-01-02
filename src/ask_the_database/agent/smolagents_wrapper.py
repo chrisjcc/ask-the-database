@@ -494,6 +494,8 @@ class SmolagentsBaselineRunner:
         timeout_seconds: float = 3.0,
         max_result_rows: int = 500,
         task_prompt_template: str = DEFAULT_SMOLAGENTS_TASK_PROMPT,
+        csv_match_mode: str = "strict",
+        csv_float_tolerance: float = 1e-2,
     ) -> None:
         if model is None and agent_factory is None:
             raise ValueError("Provide either 'model' or a custom 'agent_factory'.")
@@ -503,6 +505,8 @@ class SmolagentsBaselineRunner:
         self.timeout_seconds = timeout_seconds
         self.max_result_rows = max_result_rows
         self.task_prompt_template = task_prompt_template
+        self.csv_match_mode = str(csv_match_mode).lower()
+        self.csv_float_tolerance = float(csv_float_tolerance)
         self._ex_evaluator = ExecutionEquivalenceEvaluator()
         self._ts_evaluator = TestSuiteEvaluator()
 
@@ -528,6 +532,8 @@ class SmolagentsBaselineRunner:
         pred_exec: ExecutionResult,
         gold_sql: str,
         gold_csv_paths: list[str] | None,
+        ignore_order: bool = True,
+        condition_cols: list[int] | None = None,
     ) -> bool:
         if gold_csv_paths:
             try:
@@ -546,7 +552,17 @@ class SmolagentsBaselineRunner:
                             error_message=None,
                             error_type=None,
                         )
-                        if self._ex_evaluator.compare(pred_exec, res_gold).is_equivalent:
+                        if self.csv_match_mode == "flexible":
+                            ex_res = self._ex_evaluator.compare_flexible_columns(
+                                pred_exec,
+                                res_gold,
+                                ignore_order=ignore_order,
+                                condition_cols=condition_cols,
+                                float_tolerance=self.csv_float_tolerance,
+                            )
+                        else:
+                            ex_res = self._ex_evaluator.compare(pred_exec, res_gold)
+                        if ex_res.is_equivalent:
                             return True
                 return False
             except Exception:
@@ -563,6 +579,8 @@ class SmolagentsBaselineRunner:
         gold_sql: str = "SELECT 1;",
         instance_id: str = "sample_0",
         gold_csv_paths: list[str] | None = None,
+        ignore_order: bool = True,
+        condition_cols: list[int] | None = None,
     ) -> SmolagentsRunRecord:
         """Run one question through the sandboxed ``smolagents`` baseline and grade EX/TS/VA/MRR."""
         start = time.perf_counter()
@@ -603,7 +621,14 @@ class SmolagentsBaselineRunner:
 
         valid_execution = pred_exec.success
         passed_ex = (
-            self._evaluate_execution_accuracy(db_env, pred_exec, gold_sql, gold_csv_paths)
+            self._evaluate_execution_accuracy(
+                db_env,
+                pred_exec,
+                gold_sql,
+                gold_csv_paths,
+                ignore_order=ignore_order,
+                condition_cols=condition_cols,
+            )
             if valid_execution
             else False
         )

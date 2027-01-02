@@ -370,3 +370,62 @@ def test_runner_requires_model_or_factory() -> None:
     """SmolagentsBaselineRunner raises ValueError if neither model nor agent_factory is given."""
     with pytest.raises(ValueError, match="Provide either 'model' or a custom 'agent_factory'"):
         SmolagentsBaselineRunner()
+
+
+def test_spider2_sqlite_auto_uses_flexible_csv_mode(sample_sqlite_db: Path, tmp_path: Path) -> None:
+    """spider2_sqlite auto-enables flexible CSV matching and logs external_knowledge count."""
+    import pandas as pd
+
+    gold_csv = tmp_path / "local001.csv"
+    pd.DataFrame({"tier": ["gold", "silver"], "cnt": [2, 1]}).to_csv(gold_csv, index=False)
+
+    class _ReorderedExtraColAgent:
+        def __init__(self, toolkit: SafeSmolagentsToolkit) -> None:
+            self.toolkit = toolkit
+
+        def run(self, _prompt: str) -> str:
+            # Returns extra column + swapped column order vs gold CSV
+            sql = "SELECT COUNT(*) AS cnt, 'extra' AS note, tier FROM customers GROUP BY tier;"
+            self.toolkit.execute_sql_tool(sql)
+            return sql
+
+    samples = [
+        {
+            "instance_id": "local001",
+            "db_id": "shop",
+            "db_path": str(sample_sqlite_db),
+            "question": "Count customers by tier.",
+            "gold_sql": "SELECT 1;",
+            "gold_csv_paths": [str(gold_csv)],
+            "external_knowledge_loaded": True,
+            "ignore_order": True,
+        }
+    ]
+
+    summary_file = tmp_path / "eval_smol_sp2.json"
+    result = run_smolagents_baseline_evaluation(
+        benchmark="spider2_sqlite",
+        custom_samples=samples,
+        agent_factory=_ReorderedExtraColAgent,
+        max_steps=8,
+        output_dir=tmp_path / "sp2_out",
+        summary_file=summary_file,
+    )
+    sp2 = result["spider2_sqlite"]
+    assert sp2["csv_match_mode"] == "flexible"
+    assert sp2["max_steps"] == 8
+    assert sp2["external_knowledge_loaded_count"] == 1
+    assert sp2["execution_accuracy_ex"] == 100.0
+    assert sp2["test_suite_accuracy_ts"] == 100.0
+
+    # Strict mode rejects the exact same reordered + extra-column query
+    strict_res = run_smolagents_baseline_evaluation(
+        benchmark="spider2_sqlite",
+        custom_samples=samples,
+        agent_factory=_ReorderedExtraColAgent,
+        csv_match_mode="strict",
+        output_dir=tmp_path / "sp2_strict_out",
+        summary_file=tmp_path / "eval_smol_sp2_strict.json",
+    )
+    assert strict_res["spider2_sqlite"]["csv_match_mode"] == "strict"
+    assert strict_res["spider2_sqlite"]["execution_accuracy_ex"] == 0.0

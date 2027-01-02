@@ -114,6 +114,8 @@ def run_smolagents_baseline_evaluation(
     model_backend: str = "inference_client",
     max_samples: int | None = None,
     max_steps: int = 5,
+    csv_match_mode: str = "auto",
+    csv_float_tolerance: float = 0.01,
     output_dir: str | Path = "results/smolagents_baseline",
     summary_file: str | Path = "results/eval_smolagents_baseline.json",
     custom_samples: list[dict[str, Any]] | None = None,
@@ -146,18 +148,37 @@ def run_smolagents_baseline_evaluation(
     if pred_file.exists():
         pred_file.unlink()
 
+    effective_csv_mode = (
+        ("flexible" if benchmark == "spider2_sqlite" else "strict")
+        if csv_match_mode == "auto"
+        else str(csv_match_mode).lower()
+    )
+
     if agent_factory is not None:
-        runner = SmolagentsBaselineRunner(agent_factory=agent_factory, max_steps=max_steps)
+        runner = SmolagentsBaselineRunner(
+            agent_factory=agent_factory,
+            max_steps=max_steps,
+            csv_match_mode=effective_csv_mode,
+            csv_float_tolerance=csv_float_tolerance,
+        )
     elif model_backend == "dry_run":
         runner = SmolagentsBaselineRunner(
             agent_factory=_DryRunDeterministicAgent,
             max_steps=max_steps,
+            csv_match_mode=effective_csv_mode,
+            csv_float_tolerance=csv_float_tolerance,
         )
     else:
         model = _build_smolagents_model(backend=model_backend, model_id=model_id)
-        runner = SmolagentsBaselineRunner(model=model, max_steps=max_steps)
+        runner = SmolagentsBaselineRunner(
+            model=model,
+            max_steps=max_steps,
+            csv_match_mode=effective_csv_mode,
+            csv_float_tolerance=csv_float_tolerance,
+        )
 
     total = len(samples)
+    ext_knowledge_loaded_count = sum(1 for item in samples if item.get("external_knowledge_loaded"))
     ts_passed, ex_passed, valid_count, recoveries, total_tool_calls, total_sec_blocks = (
         0,
         0,
@@ -181,6 +202,8 @@ def run_smolagents_baseline_evaluation(
                 sample.get("instance_id") or sample.get("question_id") or f"sample_{idx}"
             ),
             gold_csv_paths=gold_csv_paths,
+            ignore_order=bool(sample.get("ignore_order", True)),
+            condition_cols=sample.get("condition_cols"),
         )
 
         if record.valid_execution:
@@ -204,6 +227,8 @@ def run_smolagents_baseline_evaluation(
             "model_id": model_id if model_backend != "dry_run" else "dry_run_deterministic",
             "model_backend": model_backend,
             "max_steps": max_steps,
+            "csv_match_mode": effective_csv_mode,
+            "external_knowledge_loaded_count": ext_knowledge_loaded_count,
             "test_suite_accuracy_ts": round(ts_passed / evaluated * 100, 2),
             "execution_accuracy_ex": round(ex_passed / evaluated * 100, 2),
             "valid_execution_rate_va": round(valid_count / evaluated * 100, 2),
@@ -219,6 +244,8 @@ def run_smolagents_baseline_evaluation(
         "model_id": model_id if model_backend != "dry_run" else "dry_run_deterministic",
         "model_backend": model_backend,
         "max_steps": max_steps,
+        "csv_match_mode": effective_csv_mode,
+        "external_knowledge_loaded_count": ext_knowledge_loaded_count,
         "test_suite_accuracy_ts": round(ts_passed / total * 100, 2) if total else 0.0,
         "execution_accuracy_ex": round(ex_passed / total * 100, 2) if total else 0.0,
         "valid_execution_rate_va": round(valid_count / total * 100, 2) if total else 0.0,
@@ -275,6 +302,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Maximum CodeAgent ReAct steps (default 5 to match AskTheDatabase max_turns=5).",
     )
     parser.add_argument(
+        "--csv-match-mode",
+        default="auto",
+        choices=["auto", "strict", "flexible"],
+        help="Gold CSV grading mode ('auto' uses 'flexible' for spider2_sqlite, else 'strict').",
+    )
+    parser.add_argument(
+        "--csv-float-tolerance",
+        type=float,
+        default=0.01,
+        help="Absolute numeric tolerance for flexible CSV grading.",
+    )
+    parser.add_argument(
         "--output-dir",
         default="results/smolagents_baseline",
         help="Directory for per-instance prediction JSONL traces.",
@@ -298,6 +337,8 @@ def main() -> None:
         model_backend=backend,
         max_samples=args.max_samples,
         max_steps=args.max_steps,
+        csv_match_mode=args.csv_match_mode,
+        csv_float_tolerance=args.csv_float_tolerance,
         output_dir=args.output_dir,
         summary_file=args.summary_file,
     )
